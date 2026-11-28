@@ -22,7 +22,7 @@ $(ENGINE): $(ENGINE_SRC) $(ENGINE_HDR)
 run: engine ## Run the GUI from the source tree (starts the local engine build if none is running)
 	python3 -m openface_mixer
 
-run-engine: engine ## Run the engine in the foreground (stop the systemd service first; DEVICE=ff802|ff802usb|ucx2|ff800|ff400|raydat|aio|aiopro|aes)
+run-engine: engine ## Run the engine in the foreground (stop the systemd service first; DEVICE=ff802|ufxfw|ff802usb|ucx2|ufx|ufx2|ufx3|ufxplus|ff800|ff400|raydat|aio|aiopro|aes)
 	./$(ENGINE) --device $(or $(DEVICE),digiface)
 
 test: ## Run the unit tests (no audio hardware or display needed)

@@ -1,6 +1,7 @@
-"""TotalMix FX effects of the Fireface 802 and UCX II: model, defaults and DSP commands. No Qt.
+"""TotalMix FX effects of the Fireface 802, original UFX and UCX II: model, defaults and DSP
+commands. No Qt.
 
-Both interfaces have the same effects, in the same parameter order, at different addresses:
+These interfaces share the same effects in the same parameter order, at different addresses:
 
 * channel strip effects on every hardware input and output: Low Cut, a 3-band parametric EQ,
   Dynamics (compressor and expander) and Auto Level;
@@ -8,13 +9,14 @@ Both interfaces have the same effects, in the same parameter order, at different
   returned to every hardware output by its FX return level;
 * the UCX II only: Room EQ (delay, volume calibration and 9 bands) on the outputs.
 
-The 802 takes them as DSP commands, (channel << 24) | (command << 16) | value, over FireWire and
-(as the same words) over USB: low cut 0x20-0x22, EQ 0x40-0x4b, dynamics 0x60-0x67, auto level
-0x80-0x83, reverb 0x00-0x0d and echo 0x20-0x26 on the FX channel 0x3c (Takashi Sakamoto's
-snd-firewire-ctl-services, protocols/fireface/src/latter.rs, and the oscmix wiki's Fireface 802
-page). The UCX II takes register writes, (channel << 6) | setting: low cut 0x0c-0x0e, EQ
-0x0f-0x1a, dynamics 0x1b-0x22, auto level 0x23-0x26, reverb 0x3000-0x300d, echo 0x3014-0x301a,
-room EQ 0x3400 + 0x20 * output (oscmix's device_ffucxii.c and wiki page "Protocol").
+The 802 and original UFX take them as DSP commands, (channel << 24) | (command << 16) | value,
+over FireWire and (as the same words) over USB: low cut 0x20-0x22, EQ 0x40-0x4b, dynamics
+0x60-0x67, auto level 0x80-0x83, reverb 0x00-0x0d and echo 0x20-0x26 on the FX channel 0x3c
+(Takashi Sakamoto's snd-firewire-ctl-services, protocols/fireface/src/latter.rs, and the oscmix
+wiki's Fireface 802 page). The UCX II takes register writes, (channel << 6) | setting: low cut
+0x0c-0x0e, EQ 0x0f-0x1a, dynamics 0x1b-0x22, auto level 0x23-0x26, reverb 0x3000-0x300d,
+echo 0x3014-0x301a, room EQ 0x3400 + 0x20 * output (oscmix's device_ffucxii.c and wiki page
+"Protocol").
 
 Playback channels reach the FX unit through mixers 30 (left) and 31 (right) of the DSP matrix on
 both: 0x4000 + 0x40 * mixer + 0x20 + playback channel as a register (UCX II 0x47a0/0x47e0).
@@ -24,9 +26,10 @@ them into raw values. An effect's parameters are sent whether it is on or off, i
 its switch: the engine sends the slots in order, so an effect never starts with settings
 another controller left in the unit.
 """
+import copy
 import math
 
-from .model import any_solo, is_num
+from .model import any_solo, is_num, valid_key
 
 # ------------------------------------------------------------------ parameters
 # (key, scale (raw = value * scale), low, high, default), low/high/default in display units.
@@ -122,8 +125,7 @@ def reverb_uses(rtype, key):
 
 # ------------------------------------------------------------------ the two interfaces
 class Model:
-    """What differs between the 802 and the UCX II: addresses, channel counts and a few
-    ranges."""
+    """What differs between the 802/UFX and the UCX II: addresses, channel counts and ranges."""
     key = ""
     n_in = n_out = n_play = 0
     out_offset = 0                    # DSP channel of output 0
@@ -272,6 +274,98 @@ def default_unit(m, section):
     return unit
 
 
+def default_global_units(m):
+    return {section[0]: default_unit(m, section) for section in (REVERB, ECHO)} | {
+        "controlled": {"reverb": False, "echo": False}}
+
+
+def valid_unit(part, m, section):
+    if not isinstance(part, dict) or not isinstance(part.get("on"), bool):
+        return False
+    for key, _scale, lo, hi, _default in m.params(section):
+        value = part.get(key)
+        if (not is_num(value) or not lo <= value <= hi or
+                (isinstance(lo, int) and value != round(value))):
+            return False
+    return True
+
+
+def checked_global_units(cur, m):
+    result = default_global_units(m)
+    if not isinstance(cur, dict):
+        return result
+    flags = cur.get("controlled")
+    if isinstance(flags, dict):
+        result["controlled"] = {name: flags.get(name) is True for name in ("reverb", "echo")}
+    for section in (REVERB, ECHO):
+        name = section[0]
+        if not valid_unit(cur.get(name), m, section):
+            result["controlled"][name] = False
+        result[name] = _hold(_fill(cur.get(name), result[name]), m.params(section))
+    return result
+
+
+def global_unit_commands(units, m):
+    words = []
+    for section in (REVERB, ECHO):
+        if units["controlled"][section[0]]:
+            words.extend(_unit_words(m, section, units[section[0]]))
+        else:
+            words.extend([0] * (len(section[1]) + 1))
+    return words
+
+
+def checked_preset(preset, dev):
+    """Validate a stored FX preset before applying any hardware settings."""
+    def invalid():
+        raise ValueError("This FX preset is damaged or is for a different interface.")
+
+    def levels(values, count):
+        if (not isinstance(values, list) or len(values) != count or
+                any(v is not None and (not is_num(v) or not FX_MIN_DB <= v <= 0.0)
+                    for v in values)):
+            invalid()
+
+    def unit(units, model, controlled=False):
+        if not isinstance(units, dict):
+            invalid()
+        if controlled:
+            flags = units.get("controlled")
+            if not isinstance(flags, dict) or any(
+                    not isinstance(flags.get(k), bool) for k in ("reverb", "echo")):
+                invalid()
+        for section in (REVERB, ECHO):
+            if not valid_unit(units.get(section[0]), model, section):
+                invalid()
+
+    if not isinstance(preset, dict) or not isinstance(preset.get("data"), dict):
+        invalid()
+    data = preset["data"]
+    last = preset.get("last")
+    if (not isinstance(last, dict) or any(
+            not isinstance(k, str) or len(k) > 7 or not valid_key(k) or not is_num(v)
+            or not FX_MIN_DB < v <= 0.0
+            for k, v in last.items())):
+        invalid()
+    if dev.fx:
+        model = dev.fx
+        unit(data, model)
+        sends = data.get("send")
+        if not isinstance(sends, dict):
+            invalid()
+        levels(sends.get("in"), model.n_in)
+        levels(sends.get("play"), model.n_play)
+        levels(data.get("ret"), model.n_out)
+        keys = ("reverb", "echo", "send", "ret")
+    else:
+        model = MODELS["ucx2"]
+        unit(data.get("fx_unit"), model, controlled=True)
+        levels(data.get("input_fx_send"), dev.proto.N_IN)
+        levels(data.get("output_fx_return"), dev.proto.N_OUT)
+        keys = ("fx_unit", "input_fx_send", "output_fx_return")
+    return {key: copy.deepcopy(data[key]) for key in keys}, copy.deepcopy(last)
+
+
 def default_settings(m):
     fx = {
         "in": [default_channel(m) for _ in range(m.n_in)],
@@ -359,6 +453,33 @@ def level_raw(db):
     if db is None or db <= FX_MIN_DB:
         return FX_OFF_RAW
     return round(min(0.0, db) * 10)
+
+
+def checked_input_sends(values, count):
+    """Uncontrolled input sends are None; controlled sends hold -65..0 dB."""
+    if not isinstance(values, list) or len(values) != count:
+        return [None] * count
+    return [max(FX_MIN_DB, min(0.0, v)) if is_num(v) else None for v in values]
+
+
+def input_send_commands(values, reg, st=None):
+    """Keep unknown sends untouched; controlled sends follow mute and solo."""
+    soloing = bool(st) and any_solo(st)
+    words = []
+    for c, value in enumerate(values):
+        if value is None:
+            words.append(0)
+            continue
+        if st and (st["mute"]["in"][c] or (soloing and not st["solo"]["in"][c])):
+            value = None
+        words.append(reg(c, 0x01, level_raw(value)))
+    return words
+
+
+def output_return_commands(values, reg, offset):
+    """Keep unknown FX returns untouched."""
+    return [0 if value is None else reg(offset + c, 0x03, level_raw(value))
+            for c, value in enumerate(values)]
 
 
 def mixer_gain(db, usb):
@@ -484,6 +605,54 @@ def room_active(fx, c):
 
 STRIP_KEYS = tuple(f"{s[0]}{suffix}" for s in STRIP_SECTIONS
                    for suffix in [""] + [f"_{p[0]}" for p in s[1]])
+CHANNEL_PRESET_SECTIONS = {"eq": (LOWCUT, EQ), "dyn": (DYNAMICS, AUTOLEVEL)}
+
+
+def copy_channel_preset(ch, kind):
+    return {f"{section[0]}{suffix}": ch[f"{section[0]}{suffix}"]
+            for section in CHANNEL_PRESET_SECTIONS[kind]
+            for suffix in [""] + [f"_{p[0]}" for p in section[1]]}
+
+
+def prepare_channel_preset(kind, data, source, target):
+    """Validate a channel preset and adapt it to another effects model."""
+    sections = CHANNEL_PRESET_SECTIONS.get(kind)
+    if sections is None or not isinstance(data, dict):
+        raise ValueError("This channel effects preset is damaged.")
+    expected = {f"{section[0]}{suffix}" for section in sections
+                for suffix in [""] + [f"_{p[0]}" for p in section[1]]}
+    if set(data) != expected:
+        raise ValueError("This channel effects preset is damaged.")
+    result, changes = {}, []
+    for section in sections:
+        name = section[0]
+        if not isinstance(data[name], bool):
+            raise ValueError("This channel effects preset is damaged.")
+        result[name] = data[name]
+        for key, _scale, lo, hi, _default in source.params(section):
+            full = f"{name}_{key}"
+            value = data[full]
+            if (not is_num(value) or not lo <= value <= hi or
+                    (isinstance(lo, int) and value != round(value))):
+                raise ValueError("This channel effects preset is damaged.")
+            if full in ("eq_t1", "eq_t3"):
+                band = 0 if full == "eq_t1" else 1
+                filter_name = source.eq_types[band][int(value)]
+                target_types = target.eq_types[band]
+                if filter_name in target_types:
+                    value = target_types.index(filter_name)
+                else:
+                    value = 0
+                    changes.append(f"{full}: {filter_name} replaced with {target_types[0]}")
+            else:
+                _k, _s, target_lo, target_hi, _d = next(
+                    param for param in target.params(section) if param[0] == key)
+                adjusted = max(target_lo, min(target_hi, value))
+                if adjusted != value:
+                    changes.append(f"{full}: {value} adjusted to {adjusted}")
+                value = adjusted
+            result[full] = value
+    return result, changes
 
 
 def copy_channel(fx, kind, c):

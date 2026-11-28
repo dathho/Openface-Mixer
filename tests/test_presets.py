@@ -3,8 +3,52 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from openface_mixer import model as m
-from openface_mixer.presets import VERSION, PresetBank, export_mix, import_mix
+from openface_mixer import fx, model as m
+from openface_mixer.presets import (
+    VERSION, PresetBank, export_mix, import_mix, load_channel_fx_presets, save_channel_fx_presets,
+)
+
+
+class ChannelFxPresetTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "channel-fx-presets.json"
+
+    def test_shared_banks_persist_more_than_ten_presets(self):
+        banks = load_channel_fx_presets(self.path)
+        data = fx.copy_channel_preset(fx.default_channel(fx.MODELS["ff802"]), "eq")
+        for i in range(12):
+            banks["eq"][f"EQ {i}"] = {"model": "ff802", "data": data}
+        banks["dyn"]["Voice"] = {
+            "model": "ucx2", "data": fx.copy_channel_preset(fx.default_channel(
+                fx.MODELS["ucx2"]), "dyn")}
+        save_channel_fx_presets(self.path, banks)
+        self.assertEqual(load_channel_fx_presets(self.path), banks)
+
+    def test_damaged_banks_are_rejected_without_overwriting(self):
+        for content in ('{bad', '{"version": 1, "eq": {}, "dyn": []}',
+                        '{"version": 1, "eq": {"bad": {"model": [], "data": {}}}, "dyn": {}}',
+                        '{"version": 1, "eq": {"bad": {"model": "ff802", "data": {}}}, "dyn": {}}'):
+            with self.subTest(content=content):
+                self.path.write_text(content)
+                with self.assertRaises(ValueError):
+                    load_channel_fx_presets(self.path)
+                self.assertEqual(self.path.read_text(), content)
+
+    def test_cross_model_adjustments_and_validation(self):
+        src, dst = fx.MODELS["ucx2"], fx.MODELS["ff802"]
+        channel = fx.default_channel(src)
+        channel.update(eq=True, eq_t1=3, eq_q1=9.9)
+        data = fx.copy_channel_preset(channel, "eq")
+        converted, changes = fx.prepare_channel_preset("eq", data, src, dst)
+        self.assertTrue(converted["eq"])
+        self.assertEqual((converted["eq_t1"], converted["eq_q1"]), (0, 5.0))
+        self.assertEqual(len(changes), 2)
+        self.assertNotIn("dyn", converted)
+        data["eq_q1"] = float("nan")
+        with self.assertRaises(ValueError):
+            fx.prepare_channel_preset("eq", data, src, dst)
 
 
 class PresetBankTest(unittest.TestCase):
@@ -145,6 +189,8 @@ class MixFileTest(unittest.TestCase):
         mix = m.extract_mix(m.default_state())
         for key in m.MIX_KEYS:
             for value in ("x", 7, None, [1]):
+                if key in ("input_width", "play_width") and value == [1]:
+                    continue
                 with self.subTest(key=key, value=value):
                     self.path.write_text(json.dumps(self.file(mix=dict(mix, **{key: value}))))
                     with self.assertRaises(ValueError):
@@ -172,7 +218,7 @@ class MixFileTest(unittest.TestCase):
         self.path.write_text(json.dumps(self.file(mix=mix)))
         _name, loaded = import_mix(self.path)
         self.assertEqual(len(loaded["out"]), m.N_PAIRS)
-        self.assertEqual(loaded["sends"]["in"][31][16:], [[-3.0, 0.0], [None, 0.0]])
+        self.assertEqual(loaded["sends"]["in"][31][16:18], [[-3.0, 0.0], [None, 0.0]])
         self.assertEqual(loaded["sends"]["in"][35], [[None, 0.0]] * m.N_PAIRS)
 
     def test_export_to_a_place_that_cannot_be_written_is_an_os_error(self):

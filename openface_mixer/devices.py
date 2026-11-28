@@ -1,14 +1,14 @@
 """The interfaces Openface Mixer supports, and finding which ones are connected. No Qt.
 
-Every device uses the same mix model (model.py): up to 36 hardware inputs, 36 playback channels
-and 36 outputs. A device says which of those channels exist at each speed mode, what they are
+Every device uses the same mix model (model.py): up to 94 hardware inputs, 94 playback channels
+and 94 outputs. A device says which of those channels exist at each speed mode, what they are
 called, and where its engine, config files and PipeWire nodes are.
 """
 import re
 import struct
 from pathlib import Path
 
-from . import fireface400, fireface800, fireface802, hdspe, ucx2
+from . import fireface400, fireface800, fireface802, hdspe, ucx2, ufx, ufx2, ufx3, ufxplus
 from .hardware import DIGIFACE_CARD, Hardware
 from .model import chan_label as digiface_chan_label, pair_label as digiface_pair_label
 
@@ -16,6 +16,7 @@ FIREWIRE_DEVICES = Path("/sys/bus/firewire/devices")
 USB_DEVICES = Path("/sys/bus/usb/devices")
 PCI_DEVICES = Path("/sys/bus/pci/devices")
 RME_OUI = 0x000A35
+UFX_FW_UNIT_VERSION = 0x000003
 RME_USB_VENDOR = 0x2a39
 # The Digiface USB product IDs with the vendor interface the kernel quirk and the engine's
 # hardware mixer use (engine/digiface_usb.c). Any other Digiface ID is its Class Compliant
@@ -23,6 +24,7 @@ RME_USB_VENDOR = 0x2a39
 # know yet.
 DIGIFACE_USB_PIDS = (0x3f8c, 0x3fa0)
 DIGIFACE_CC_PID = 0x3fb2
+UFX_INPUT_DEVICES = frozenset(("ufx", "ufxfw", "ufx2", "ufx3", "ufxplus"))
 
 
 class Device:
@@ -157,7 +159,7 @@ class Digiface(Device):
 
 
 class FireWireDevice(Device):
-    """An RME FireWire interface; proto is its protocol module (fireface802, 800 or 400)."""
+    """An RME FireWire interface; proto is its model's protocol module."""
     bus = "FireWire"
     proto = None
     unit_version = 0
@@ -213,7 +215,7 @@ class Fireface802(FireWireDevice):
 
 class ClassCompliantUSB:
     """Mixin for an interface driven over USB in Class Compliant mode: the DSP takes SysEx on
-    its second USB MIDI port (engine/fireface_usb.c)."""
+    its model-specific USB MIDI control port (engine/fireface_usb.c)."""
     bus = "USB"
     usb_card = ""
     meter_rms = ("in", "play", "out")    # the level packets carry it (oscmix, "Protocol")
@@ -260,6 +262,127 @@ class FirefaceUCX2(ClassCompliantUSB, FireWireDevice):
 
     def channel_has_settings(self, kind, c):
         return ucx2.channel_has_settings(kind, c)
+
+
+class FirefaceUFX3(ClassCompliantUSB, FireWireDevice):
+    key = "ufx3"
+    family = "latter"
+    name = "RME Fireface UFX III"
+    proto = ufx3
+    usb_card = ufx3.USB_CARD_NAME
+
+    def channels(self, kind, mode):
+        return ufx3.channels(kind, mode)
+
+    def chan_label(self, kind, c, mode):
+        return ufx3.chan_label(kind, c)
+
+    def pair_label(self, kind, c, mode):
+        return ufx3.pair_label(kind, c)
+
+    def channel_has_settings(self, kind, c):
+        return ufx3.channel_has_settings(kind, c)
+
+
+class FirefaceUFX(ClassCompliantUSB, FireWireDevice):
+    key = "ufx"
+    family = "latter"
+    name = "RME Fireface UFX"
+    proto = ufx
+    usb_card = ufx.USB_CARD_NAME
+
+    def channels(self, kind, mode):
+        return ufx.channels(kind, mode)
+
+    def pcm_channels(self, kind, mode):
+        return ufx.usb_channels(kind, mode)
+
+    def chan_label(self, kind, c, mode):
+        return ufx.chan_label(kind, c)
+
+    def pair_label(self, kind, c, mode):
+        return ufx.pair_label(kind, c)
+
+    def channel_has_settings(self, kind, c):
+        return ufx.channel_has_settings(kind, c)
+
+    def missing_hint(self):
+        if find_firewire_unit(RME_OUI, UFX_FW_UNIT_VERSION) is not None:
+            return ("This Fireface UFX is connected over FireWire. Choose "
+                    "“RME Fireface UFX (FireWire)” under Device.")
+        return super().missing_hint()
+
+
+class FirefaceUFXFireWire(FireWireDevice):
+    key = "ufxfw"
+    family = "latter"
+    name = "RME Fireface UFX (FireWire)"
+    proto = ufx
+    unit_version = UFX_FW_UNIT_VERSION
+
+    def channels(self, kind, mode):
+        return ufx.channels("out" if kind == "play" else kind, mode)
+
+    def device_words(self, st):
+        hw = st["hw"]
+        return (ufx.firewire_config_word(hw) if ufx.config_ready(hw) else 0,
+                ufx.firewire_commands(hw, st))
+
+    def channel_has_settings(self, kind, c):
+        return ufx.channel_has_settings(kind, c)
+
+    def missing_hint(self):
+        if Hardware.find_card(ufx.USB_CARD_NAME) is not None:
+            return ("This Fireface UFX is connected over USB. Choose “RME Fireface UFX” "
+                    "under Device.")
+        return ""
+
+
+class FirefaceUFX2(FirefaceUFX):
+    key = "ufx2"
+    name = "RME Fireface UFX II"
+    proto = ufx2
+    usb_card = ufx2.USB_CARD_NAME
+
+    def channels(self, kind, mode):
+        return ufx2.channels(kind, mode)
+
+    def pcm_channels(self, kind, mode):
+        return ufx2.usb_channels(kind, mode)
+
+    def chan_label(self, kind, c, mode):
+        return ufx2.chan_label(kind, c)
+
+    def pair_label(self, kind, c, mode):
+        return ufx2.pair_label(kind, c)
+
+    def channel_has_settings(self, kind, c):
+        return ufx2.channel_has_settings(kind, c)
+
+    def missing_hint(self):
+        return ClassCompliantUSB.missing_hint(self)
+
+
+class FirefaceUFXPlus(FirefaceUFX2):
+    key = "ufxplus"
+    name = "RME Fireface UFX+"
+    proto = ufxplus
+    usb_card = ufxplus.USB_CARD_NAME
+
+    def channels(self, kind, mode):
+        return self.proto.channels(kind, mode)
+
+    def pcm_channels(self, kind, mode):
+        return self.proto.usb_channels(kind, mode)
+
+    def chan_label(self, kind, c, mode):
+        return self.proto.chan_label(kind, c)
+
+    def pair_label(self, kind, c, mode):
+        return self.proto.pair_label(kind, c)
+
+    def channel_has_settings(self, kind, c):
+        return self.proto.channel_has_settings(kind, c)
 
 
 class FormerFireface(FireWireDevice):
@@ -348,7 +471,9 @@ class HDSPeCard(Device):
 
 
 DEVICES = {d.key: d for d in (
-    Digiface(), Fireface802(), Fireface802USB(), FirefaceUCX2(), Fireface800(), Fireface400(),
+    Digiface(), Fireface802(), Fireface802USB(), FirefaceUCX2(), FirefaceUFX(),
+    FirefaceUFXFireWire(), FirefaceUFX2(), FirefaceUFX3(), FirefaceUFXPlus(),
+    Fireface800(), Fireface400(),
     HDSPeCard(hdspe.MODELS["raydat"], "RME HDSPe RayDAT"),
     HDSPeCard(hdspe.MODELS["aio"], "RME HDSPe AIO"),
     HDSPeCard(hdspe.MODELS["aiopro"], "RME HDSPe AIO Pro"),
@@ -364,7 +489,8 @@ def group_title(group):
     m = re.fullmatch(r"AD?(\d)", group)
     if m:
         return f"ADAT {m[1]}"
-    return {"AN": "Analog", "PH": "Phones", "Ph": "Phones", "SPDIF": "S/PDIF"}.get(group, group)
+    return {"AN": "Analog", "PH": "Phones", "Ph": "Phones", "SPDIF": "S/PDIF",
+            "MA": "MADI"}.get(group, group)
 
 
 def _read_hex(path):

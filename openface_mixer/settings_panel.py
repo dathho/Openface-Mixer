@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from . import hdspe, sinks, theme, updater
 from .config import PEAK_HOLDS, UI_SCALES, load_meter_prefs, load_update_prefs, save_ui
-from .devices import DEVICES, connected, group_title
+from .devices import DEVICES, UFX_INPUT_DEVICES, connected, group_title
 from .hardware import (
     FORCE_QUANTUM, FORCE_RATE, PW_QUANTA, PW_RATES, Hardware, pw_clock, set_card_profile,
     set_pw_clock,
@@ -375,6 +375,33 @@ class SettingsPanel(QWidget):
         self._card_name = None
         self._updating = False
 
+        if dev.key in UFX_INPUT_DEVICES:
+            global_box = Section("GLOBAL")
+            gl = QGridLayout(global_box)
+            self.mutes_toggle = QPushButton("Mute")
+            self.solos_toggle = QPushButton("Solo")
+            self.mutes_toggle.setCheckable(True)
+            self.solos_toggle.setCheckable(True)
+            for button, color in ((self.mutes_toggle, theme.MUTE), (self.solos_toggle, theme.SOLO)):
+                button.setStyleSheet(
+                    "QPushButton:checked, QPushButton:checked:hover{"
+                    f"background:{color.name()};border-color:{color.name()};color:#0b0f1c}}")
+            self.mutes_toggle.setToolTip("Temporarily clear or restore the active mutes")
+            self.solos_toggle.setToolTip("Temporarily clear or restore the active solos")
+            self.reverb_toggle = QPushButton("Reverb")
+            self.delay_toggle = QPushButton("Delay")
+            self.reverb_toggle.setCheckable(True)
+            self.delay_toggle.setCheckable(True)
+            self.global_fx_btn = QPushButton("FX controls…")
+            self.fx_presets_btn = QPushButton("FX presets")
+            gl.addWidget(self.mutes_toggle, 0, 0)
+            gl.addWidget(self.solos_toggle, 0, 1)
+            gl.addWidget(self.reverb_toggle, 1, 0)
+            gl.addWidget(self.delay_toggle, 1, 1)
+            gl.addWidget(self.global_fx_btn, 2, 0)
+            gl.addWidget(self.fx_presets_btn, 2, 1)
+            lay.addWidget(global_box)
+
         # one value per row, as the other sections, so the state can be read at a glance; what
         # to do about a problem goes in the note below the rows
         eng = Section("STATUS")
@@ -652,7 +679,8 @@ class SettingsPanel(QWidget):
         bl.addWidget(self.keys_btn)
         rows = ""
         for where, keys in SHORTCUTS:
-            if where.startswith("Effects") and self.dev.fx is None:
+            if (where.startswith("Effects") and self.dev.fx is None
+                    and self.dev.key not in UFX_INPUT_DEVICES):
                 continue
             rows += (f"<tr><td colspan='2' style='padding-top:{px(6)}px;"
                      f"color:{theme.DIM.name()}'>{where}</td></tr>")
@@ -854,9 +882,9 @@ class SettingsPanel(QWidget):
         self.pro_btn.clicked.connect(self._enable_pro)
         grid.addWidget(self.pro_btn, grid.rowCount(), 0, 1, 2)
 
-    # ------------------------------------------------------------------ Fireface 802, UCX II
+    # ------------------------------------------------------- Fireface 802, UCX II and UFX FW
     def _build_latter(self, lay):
-        """TotalMix's Settings dialog for the 802 and UCX II: clock, sync inputs and
+        """TotalMix's Settings dialog for latter-family devices: clock, sync inputs and
         AES/S/PDIF/optical options, from st["hw"]. Over FireWire the clock is the unit's own
         until a setting is changed here; the options can't be read from the unit."""
         hw, proto = self.st["hw"], self.dev.proto
@@ -871,7 +899,8 @@ class SettingsPanel(QWidget):
 
         opts = Section("OPTIONS")
         ol = QGridLayout(opts)
-        rows = proto.OPTION_ROWS
+        rows = (getattr(proto, "FIREWIRE_OPTION_ROWS", proto.OPTION_ROWS)
+                if self.dev.bus == "FireWire" else proto.OPTION_ROWS)
         for r, (label, key, items) in enumerate(rows):
             combo = QComboBox()
             for text, value in items:
@@ -946,7 +975,7 @@ class SettingsPanel(QWidget):
         self.hw_changed.emit()
 
     def update_latter_status(self, word):
-        """word: the 802's sync status register, or the USB engine's clock report
+        """word: the 802/UFX sync status register, or the USB engine's clock report
         (Engine.status()["dev_status"]), or None."""
         proto = self.dev.proto
         decode = proto.decode_usb_status if self.dev.bus == "USB" else proto.decode_status

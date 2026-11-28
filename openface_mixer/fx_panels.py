@@ -2,18 +2,17 @@
 UCX II's Room EQ, and the Reverb / Echo unit. Laid out like TotalMix's own panels, with knobs that
 show their value underneath and a response curve on top.
 
-The panels edit st["hw"]["fx"] in place (see fx.py) and emit changed(). They open inside the
-mixer row, right of their strip (widgets.Row.dock), one per strip and kind; Reverb / Echo opens
-at the end of the outputs row. Only the Room EQ, which is too tall for a row, is a window of
-its own.
+The panels edit st["hw"]["fx"] in place (see fx.py) and emit changed(). Channel EQ and Dynamics
+and Room EQ open in separate windows. Reverb / Echo opens at the end of the outputs row, except
+on the UFX family, where Reverb and Delay have separate windows.
 """
 import math
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QBoxLayout, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
-    QToolButton, QVBoxLayout, QWidget,
+    QBoxLayout, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import fx
@@ -22,6 +21,10 @@ from .theme import CYAN, DIM, HAIR, MONO, SANS, TEXT, font, px
 from .wheel import Wheel
 from .widgets import LevelEdit, label_style
 
+COMPRESSOR_COLOR = QColor("#ff666c")
+EXPANDER_COLOR = QColor("#61dc8b")
+DYNAMICS_COLOR = QColor("#4daeff")
+EQ_BAND_COLORS = (QColor("#ff666c"), QColor("#61dc8b"), QColor("#4daeff"))
 BOX_STYLE = ("QFrame#fxbox{background:rgba(255,255,255,0.02);"
              "border:1px solid rgba(255,255,255,0.08);border-radius:6px}")
 PANEL_STYLE = "QWidget#fxpanel{background:#040e16}" + BOX_STYLE      # a window of its own
@@ -66,6 +69,7 @@ class ValueKnob(QWidget):
         super().__init__(parent)
         self.label, self.lo, self.hi, self.step = label, lo, hi, step
         self.name = name or label
+        self.accent = CYAN
         self.default, self.log, self.unit = default, log, unit
         self.fmt = fmt or (lambda v: f"{v:.{self._decimals()}f}")
         self.value = self._snap(value)
@@ -199,7 +203,8 @@ class ValueKnob(QWidget):
         on = self.isEnabled()
         w = self.width()
         p.setFont(font(SANS, 8, QFont.DemiBold))
-        p.setPen(QColor(TEXT if on else DIM).darker(100 if on else 140))
+        label_color = self.accent if self.accent != CYAN else TEXT
+        p.setPen(QColor(label_color if on else DIM).darker(100 if on else 140))
         p.drawText(QRectF(0, 0, w, px(12)), Qt.AlignCenter, self.label)
         c = QPointF(w / 2, px(30))
         r = px(13)
@@ -208,7 +213,7 @@ class ValueKnob(QWidget):
         p.drawArc(ring, 225 * 16, -270 * 16)
         pos = self._pos(self.value)
         zero = self._pos(0.0) if self.lo < 0 < self.hi and not self.log else 0.0
-        arc_col = QColor(CYAN if on else DIM)
+        arc_col = QColor(self.accent if on else DIM)
         p.setPen(QPen(arc_col, px(3), Qt.SolidLine, Qt.RoundCap))
         start = 225 - zero * 270
         p.drawArc(ring, int(start * 16), int(-(pos - zero) * 270 * 16))
@@ -233,9 +238,10 @@ class CurveView(QWidget):
     FREQS = [20 * 1000 ** (i / 199) for i in range(200)]
     RANGE = 20.0
 
-    def __init__(self, filters_fn, parent=None):
+    def __init__(self, filters_fn, parent=None, markers_fn=None):
         super().__init__(parent)
         self.filters_fn = filters_fn
+        self.markers_fn = markers_fn
         self.setMinimumSize(px(300), px(120))
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
@@ -265,13 +271,20 @@ class CurveView(QWidget):
             if db:
                 p.setPen(QColor(DIM))
                 p.drawText(QPointF(px(2), y - px(2)), f"{db:+d}")
-        db = fx.response(self.filters_fn(), self.FREQS)
+        filters = self.filters_fn()
+        db = fx.response(filters, self.FREQS)
         path = QPainterPath()
         for i, (f, d) in enumerate(zip(self.FREQS, db)):
             pt = QPointF(self._x(f), self._y(d))
             path.moveTo(pt) if i == 0 else path.lineTo(pt)
         p.setPen(QPen(CYAN, px(2)))
         p.drawPath(path)
+        if self.markers_fn:
+            for frequency, color in self.markers_fn():
+                level = fx.response(filters, [frequency])[0]
+                p.setPen(QPen(QColor("#eaf7ff"), 1))
+                p.setBrush(color)
+                p.drawEllipse(QPointF(self._x(frequency), self._y(level)), px(4), px(4))
 
 
 class DynCurve(QWidget):
@@ -281,8 +294,16 @@ class DynCurve(QWidget):
     def __init__(self, ch_fn, parent=None):
         super().__init__(parent)
         self.ch_fn = ch_fn
+        self.level = None
         self.setFixedWidth(px(120))          # drawn as a square in the middle
         self.setMinimumHeight(px(84))
+
+    def set_level(self, level):
+        """Track the channel meter in dB; no signal or an unavailable meter has no marker."""
+        value = 20 * math.log10(level) if level is not None and level > 0 else None
+        if value != self.level:
+            self.level = value
+            self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -301,15 +322,33 @@ class DynCurve(QWidget):
         p.setPen(QPen(QColor(255, 255, 255, 40), 1, Qt.DashLine))
         p.drawLine(pt(self.LO, self.LO), pt(0, 0))
         ch = self.ch_fn()
-        xs = [self.LO + i * -self.LO / 120 for i in range(121)]
+        xs = sorted({self.LO + i * -self.LO / 120 for i in range(121)} |
+                    {v for v in (ch["dyn_cthr"], ch["dyn_ethr"]) if self.LO < v < 0})
         ys = fx.dynamics_curve(ch, xs)
-        path = QPainterPath()
-        for i, (x, y) in enumerate(zip(xs, ys)):
-            q = pt(x, max(self.LO, min(12.0, y)))
-            path.moveTo(q) if i == 0 else path.lineTo(q)
         p.setClipRect(QRectF(0, 0, w, h))
-        p.setPen(QPen(CYAN if ch["dyn"] else QColor(DIM), px(2)))
+        points = [pt(x, max(self.LO, min(12.0, y))) for x, y in zip(xs, ys)]
+        path = QPainterPath(points[0])
+        color = None
+        for i in range(1, len(xs)):
+            mid = (xs[i - 1] + xs[i]) / 2
+            segment = (QColor(DIM) if not ch["dyn"] else
+                       COMPRESSOR_COLOR if mid > ch["dyn_cthr"] else
+                       EXPANDER_COLOR if mid < ch["dyn_ethr"] else DYNAMICS_COLOR)
+            if color is not None and segment != color:
+                p.setPen(QPen(color, px(2)))
+                p.drawPath(path)
+                path = QPainterPath(points[i - 1])
+            color = segment
+            path.lineTo(points[i])
+        p.setPen(QPen(color, px(2)))
         p.drawPath(path)
+        if ch["dyn"] and self.level is not None:
+            x = max(self.LO, min(0.0, self.level))
+            y = fx.dynamics_curve(ch, [x])[0]
+            if self.LO <= y <= 0.0:
+                p.setPen(QPen(QColor("#eaf7ff"), 1))
+                p.setBrush(DYNAMICS_COLOR)
+                p.drawEllipse(pt(x, y), px(4), px(4))
 
 
 # ------------------------------------------------------------------ panel base
@@ -347,9 +386,8 @@ def caption(text):
 
 
 class FxPanel(QWidget):
-    """An effect's controls, one panel per strip and kind. It goes into a mixer row
-    (widgets.Row.dock) under a header with the strip's name tag, what it is and a close button.
-    floating: a tool window beside the mixer instead, for the Room EQ.
+    """An effect's controls, one panel per strip and kind. A docked panel goes into a mixer row
+    (widgets.Row.dock); floating panels are tool windows beside the mixer.
 
     A row can be low (a small window, three rows of strips), so a panel that is higher than
     TALL pixels at 100% has its layout for a tall space and one that is lower gets set_low()."""
@@ -467,12 +505,38 @@ class StripPanel(FxPanel):
     (fx.effect_channels)."""
 
     def __init__(self, name, what, fxs, model, kind, channels, parent=None):
-        super().__init__(name, what, parent)
+        super().__init__(name, what, parent, floating=True)
         self.fx, self.m, self.kind, self.channels = fxs, model, kind, channels
+        self.content = QWidget()
+        self.lay = QVBoxLayout(self.content)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setSpacing(px(8))
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.reset_btn = QPushButton("Reset")
+        self.reset_btn.setToolTip(f"Restore {what} defaults and switch the effects off")
+        self.reset_btn.setAccessibleName(f"Reset {what}")
+        self.reset_btn.clicked.connect(self.reset_effects)
+        buttons.addWidget(self.reset_btn)
+        self.presets_btn = QPushButton("Presets…")
+        buttons.addWidget(self.presets_btn)
+        self.lay.addLayout(buttons)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidget(self.content)
+        self.layout().addWidget(self.scroll)
 
     @property
     def ch(self):
         return self.fx[self.kind][self.channels[0]]
+
+    def reset_effects(self):
+        data = fx.copy_channel_preset(fx.default_channel(self.m), self.preset_kind)
+        fx.paste_channel(self.fx, self.kind, fx.effect_channels(self.kind, self.channels),
+                         data, self.m)
+        self.refresh()
+        self.emit()
 
     def set(self, key, v):
         if isinstance(self.ch[key], bool):
@@ -527,11 +591,16 @@ class EqPanel(StripPanel):
     """Low Cut and the 3-band parametric EQ, with the response curve on top (TotalMix's EQ
     panel). In a low row the curve is left of the controls."""
     TALL = 252
+    preset_kind = "eq"
 
     def __init__(self, name, fxs, model, kind, channels, parent=None):
         super().__init__(name, "EQ", fxs, model, kind, channels, parent)
-        self.switches, self.combos = {}, {}
-        curve = CurveView(lambda: fx.eq_filters(self.ch, self.m))
+        self.switches, self.combos, self.band_captions = {}, {}, []
+        curve = CurveView(
+            lambda: fx.eq_filters(self.ch, self.m),
+            markers_fn=lambda: [(self.ch[f"eq_f{b}"], EQ_BAND_COLORS[b - 1])
+                                for b in range(1, 4)] if self.ch["eq"] else [])
+        curve.setToolTip("Overall response; colored markers show the EQ band frequencies.")
         curve.setMinimumSize(px(220), px(72))
         curve.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.body = QBoxLayout(QBoxLayout.TopToBottom)
@@ -574,7 +643,12 @@ class EqPanel(StripPanel):
             col = QVBoxLayout()
             col.setSpacing(px(2))
             top = QHBoxLayout()
-            top.addWidget(caption(f"Band {b}"))
+            band_caption = caption(f"Band {b}")
+            band_caption.setStyleSheet(
+                f"QLabel:enabled{{color:{EQ_BAND_COLORS[b - 1].name()}}}"
+                f"QLabel:disabled{{color:{DIM.name()}}}")
+            self.band_captions.append(band_caption)
+            top.addWidget(band_caption)
             if types:
                 t = self.combo(f"Band {b} type", types, self.ch[f"eq_t{b}"],
                                lambda i, k=f"eq_t{b}": (self.set(k, i), self._enable()))
@@ -584,11 +658,14 @@ class EqPanel(StripPanel):
             col.addLayout(top)
             knobs = QHBoxLayout()
             knobs.setSpacing(0)
-            knobs.addWidget(self.param_knob(fx.EQ, f"g{b}", "Gain", fmt=db_fmt, unit="dB",
-                                            name=f"Band {b} gain"))
-            knobs.addWidget(self.param_knob(fx.EQ, f"f{b}", "Freq", log=True, fmt=fmt_hz,
-                                            unit="Hz", name=f"Band {b} frequency"))
-            knobs.addWidget(self.param_knob(fx.EQ, f"q{b}", "Q", name=f"Band {b} Q"))
+            for key, label, kw in (
+                    (f"g{b}", "Gain", dict(fmt=db_fmt, unit="dB", name=f"Band {b} gain")),
+                    (f"f{b}", "Freq", dict(log=True, fmt=fmt_hz, unit="Hz",
+                                           name=f"Band {b} frequency")),
+                    (f"q{b}", "Q", dict(name=f"Band {b} Q"))):
+                knob = self.param_knob(fx.EQ, key, label, **kw)
+                knob.accent = EQ_BAND_COLORS[b - 1]
+                knobs.addWidget(knob)
             col.addLayout(knobs)
             bands.addLayout(col)
         eql.addLayout(bands)
@@ -609,6 +686,8 @@ class EqPanel(StripPanel):
             w.setEnabled(self.ch["lc"])
         for w in self.eq_box.findChildren(ValueKnob) + self.eq_box.findChildren(QComboBox):
             w.setEnabled(self.ch["eq"])
+        for label in self.band_captions:
+            label.setEnabled(self.ch["eq"])
         types1, types3 = self.m.eq_types
         # gain has no effect on a pass filter; TotalMix greys it too
         for b, types in ((1, types1), (3, types3)):
@@ -620,6 +699,7 @@ class DynamicsPanel(StripPanel):
     """Dynamics (compressor and expander) and Auto Level, as TotalMix's D panel. A tall row has
     three rows of knobs, to stay narrow; a low row has two."""
     TALL = 264
+    preset_kind = "dyn"
 
     def __init__(self, name, fxs, model, kind, channels, parent=None):
         super().__init__(name, "Dynamics", fxs, model, kind, channels, parent)
@@ -639,6 +719,9 @@ class DynamicsPanel(StripPanel):
         left.setSpacing(px(4))
         left.addWidget(dyn_btn, 0, Qt.AlignLeft)
         self.curve = DynCurve(lambda: self.ch)
+        self.curve.setToolTip(
+            "The dot follows the channel peak meter, not a gain-reduction meter."
+            + (" Output meters may be post-fader, so the dot is approximate." if kind == "out" else ""))
         left.addWidget(self.curve, 1)
         body.addLayout(left)
         grid = QGridLayout()
@@ -654,7 +737,12 @@ class DynamicsPanel(StripPanel):
             (2, 1, "release", "Release", dict(fmt=ms, unit="ms", name="Dynamics release")),
         )
         for r, c, key, label, kw in items:
-            grid.addWidget(self.param_knob(fx.DYNAMICS, key, label, **kw), r, c)
+            knob = self.param_knob(fx.DYNAMICS, key, label, **kw)
+            if key in ("cthr", "cratio"):
+                knob.accent = COMPRESSOR_COLOR
+            elif key in ("ethr", "eratio"):
+                knob.accent = EXPANDER_COLOR
+            grid.addWidget(knob, r, c)
         self.grid = grid
         body.addLayout(grid)
         body.setAlignment(grid, Qt.AlignVCenter)
@@ -783,20 +871,34 @@ class RoomEqPanel(FxPanel):
 
 # ------------------------------------------------------------------ reverb and echo
 class FxUnitPanel(FxPanel):
-    """TotalMix's FX panel: Reverb and Echo, fed by the FX sends and heard through the FX
-    returns of the outputs. The knobs of each are in two rows, or in one in a low row."""
+    """Reverb and Echo, together in a row or individually in floating UFX windows."""
     TALL = 240
+    unit_changed = Signal(str)
 
-    def __init__(self, fxs, model, parent=None):
-        super().__init__("", "Reverb / Echo", parent)
+    def __init__(self, fxs, model, parent=None, unit=None):
+        title = {"reverb": "Reverb", "echo": "Delay"}.get(unit, "Reverb / Echo")
+        super().__init__("", title, parent, floating=unit is not None)
         self.fx, self.m = fxs, model
+        self.unit = unit
         self.knobs = {}
+        self.grids = []
+        if unit is not None:
+            self.hint = QLabel()
+            self.lay.addWidget(self.hint)
         self.hint.setText("fed by FX Send (⚙) · heard through each output's FX Return")
         self.hint.setToolTip("Send to the effects with FX Send in each channel's settings (⚙), "
                              "and set how much each output hears with its FX Return.")
         row = QHBoxLayout()
         row.setSpacing(px(6))
+        if unit in (None, "reverb"):
+            row.addWidget(self.reverb_box())
+        if unit in (None, "echo"):
+            row.addWidget(self.echo_box())
+        self.lay.addLayout(row, 1)
+        self.set_low(False)
+        self._enable()
 
+    def reverb_box(self):
         rv = self.fx["reverb"]
         self.rv_on = on_button("Reverb", rv["on"])
         self.rv_on.toggled.connect(lambda on: self.set("reverb", "on", on))
@@ -804,6 +906,11 @@ class FxUnitPanel(FxPanel):
         rtype = self.combo("Reverb type", fx.REVERB_TYPES, rv["type"],
                            lambda i: self.set("reverb", "type", i))
         head.addWidget(rtype)
+        if "controlled" in self.fx:
+            off = QPushButton("Set off")
+            off.setToolTip("Explicitly turn reverb off when the hardware state is unknown")
+            off.clicked.connect(lambda: self.set("reverb", "on", False))
+            head.addWidget(off)
         grid = QGridLayout()
         grid.setSpacing(0)
         ms = lambda v: f"{round(v)}"     # noqa: E731
@@ -823,17 +930,25 @@ class FxUnitPanel(FxPanel):
         ):
             self.unit_knob("reverb", fx.REVERB, key, label, **kw)
         self.rv_grid = grid
+        self.grids.append(("reverb", grid, 6))
         rl.addLayout(grid)
         rl.addStretch(1)
         self.rv_box = box_r
-        row.addWidget(box_r)
+        return box_r
 
+    def echo_box(self):
         ec = self.fx["echo"]
-        self.ec_on = on_button("Echo", ec["on"])
+        self.ec_on = on_button("Delay" if self.unit else "Echo", ec["on"])
         self.ec_on.toggled.connect(lambda on: self.set("echo", "on", on))
         box_e, el, head = box(self.ec_on)
-        head.addWidget(self.combo("Echo type", fx.ECHO_TYPES, ec["type"],
+        head.addWidget(self.combo("Delay type" if self.unit else "Echo type", fx.ECHO_TYPES, ec["type"],
                                   lambda i: self.set("echo", "type", i)))
+        if "controlled" in self.fx:
+            off = QPushButton("Set off")
+            off.setToolTip("Explicitly turn echo off when the hardware state is unknown")
+            off.clicked.connect(lambda: self.set("echo", "on", False))
+            head.addWidget(off)
+            self.hint.setText("Hardware effect values are unknown until each effect is set")
         grid = QGridLayout()
         grid.setSpacing(0)
         # the 802 takes the delay in 1/100 s, the UCX II in ms: show the digits that are sent
@@ -841,11 +956,13 @@ class FxUnitPanel(FxPanel):
                       if k == "delay")
         self.unit_knob("echo", fx.ECHO, "delay", "Delay", fmt=lambda v: f"{v:.{digits}f}s",
                        unit="s")
-        self.unit_knob("echo", fx.ECHO, "feedback", "Feedback", fmt=ms, unit="%")
+        self.unit_knob("echo", fx.ECHO, "feedback", "Feedback",
+                       fmt=lambda v: f"{round(v)}", unit="%")
         self.unit_knob("echo", fx.ECHO, "width", "Width", fmt=lambda v: f"{v:.2f}")
         self.unit_knob("echo", fx.ECHO, "volume", "Volume",
                        fmt=lambda v: fmt_level(v, fx.FX_MIN_DB), unit="dB")
         self.ec_grid = grid
+        self.grids.append(("echo", grid, 2))
         hc = QHBoxLayout()
         hc.addWidget(caption("High Cut"))
         hc.addWidget(self.combo("Echo high cut", fx.ECHO_HIGHCUTS, ec["highcut"],
@@ -854,13 +971,11 @@ class FxUnitPanel(FxPanel):
         el.addLayout(hc)
         el.addStretch(1)
         self.ec_box = box_e
-        row.addWidget(box_e)
-        self.lay.addLayout(row, 1)
-        self.set_low(False)
-        self._enable()
+        return box_e
 
     def set_low(self, low):
-        for unit, grid, columns in (("reverb", self.rv_grid, 6), ("echo", self.ec_grid, 2)):
+        low = low and self.unit is None
+        for unit, grid, columns in self.grids:
             knobs = [w for (u, _key), w in self.knobs.items() if u == unit]
             for i, w in enumerate(knobs):
                 grid.removeWidget(w)
@@ -880,20 +995,39 @@ class FxUnitPanel(FxPanel):
         cur = self.fx[unit][key]
         self.fx[unit][key] = bool(v) if isinstance(cur, bool) else \
             int(round(v)) if isinstance(cur, int) else round(float(v), 3)
+        self.unit_changed.emit(unit)
         self.emit()
+        self.refresh_on()
+
+    def refresh_on(self):
+        buttons = []
+        if self.unit in (None, "reverb"):
+            buttons.append((self.rv_on, "reverb"))
+        if self.unit in (None, "echo"):
+            buttons.append((self.ec_on, "echo"))
+        for button, unit in buttons:
+            button.blockSignals(True)
+            button.setChecked(self.fx[unit]["on"])
+            button.blockSignals(False)
         self._enable()
 
     def _enable(self):
         rv, ec = self.fx["reverb"], self.fx["echo"]
+        if "controlled" in self.fx:
+            unknown = [("Delay" if self.unit and name == "echo" else name.title())
+                       for name, known in self.fx["controlled"].items()
+                       if not known and (self.unit is None or name == self.unit)]
+            self.hint.setText("Unknown hardware values: " + ", ".join(unknown) if unknown else
+                              "fed by FX Send · heard through each output's FX Return")
         for (unit, key), w in self.knobs.items():
             if unit == "reverb":
                 w.setEnabled(rv["on"] and fx.reverb_uses(rv["type"], key))
             else:
                 w.setEnabled(ec["on"])
-        for w in self.rv_box.findChildren(QComboBox):
-            w.setEnabled(rv["on"])
-        for w in self.ec_box.findChildren(QComboBox):
-            w.setEnabled(ec["on"])
+        for unit, _, _ in self.grids:
+            box_widget = self.rv_box if unit == "reverb" else self.ec_box
+            for w in box_widget.findChildren(QComboBox):
+                w.setEnabled(self.fx[unit]["on"])
 
 
 # ------------------------------------------------------------------ in channel settings

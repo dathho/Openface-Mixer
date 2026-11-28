@@ -11,7 +11,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 try:
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QToolButton, QWidget
+    from PySide6.QtWidgets import QApplication, QComboBox, QWidget
 except ImportError:
     QApplication = None
 
@@ -290,8 +290,7 @@ class FoldTest(WindowCase):
 
 
 class PanelTest(WindowCase):
-    """EQ and Dynamics open in the row, right of their strip; Reverb / Echo at the end of the
-    outputs row."""
+    """EQ and Dynamics float; Reverb / Echo remains at the end of the outputs row."""
     device = "ff802"
 
     def setUp(self):
@@ -317,25 +316,19 @@ class PanelTest(WindowCase):
         lay = row.scroll.widget().layout()
         return [lay.itemAt(i).widget() for i in range(lay.count()) if lay.itemAt(i).widget()]
 
-    def test_a_panel_is_in_the_row_right_of_its_strip(self):
+    def test_channel_panels_are_independent_windows(self):
         row = self.w.row_in
         first, strip, after = row.strips[:3]
         before = after.x()
         dyn = self.open(strip, "dyn")
         eq = self.open(strip, "eq")
-        self.assertEqual(self.order(row)[:5], [first, strip, eq, dyn, after])   # EQ comes first
-        self.assertIs(QApplication.activeWindow(), self.w)          # no window came and went
-        self.assertEqual([t for t in QApplication.topLevelWidgets() if t.isVisible()], [self.w])
+        self.assertEqual(self.order(row)[:3], [first, strip, after])
         for panel in (eq, dyn):
-            self.assertFalse(panel.isWindow())
-            self.assertIs(panel.window(), self.w)
+            self.assertTrue(panel.isWindow())
             self.assertTrue(panel.isVisible())
-            self.assertEqual(panel.height(), strip.height())
-        self.assertEqual(eq.tag.text(), strip.name)
-        self.assertGreater(eq.x(), strip.geometry().right())
-        self.assertGreater(dyn.x(), eq.geometry().right())
-        self.assertEqual(after.x(), before + eq.width() + dyn.width() + 2 * row.strips[1].x()
-                         - 2 * first.width())                       # moved right, same gaps
+            self.assertIn(strip.name, panel.windowTitle())
+            self.assertIsNotNone(panel.presets_btn.menu())
+        self.assertEqual(after.x(), before)
         self.assertFalse(row.scroll.verticalScrollBar().isVisible())
         self.assertIn("#f5f8fa", strip.eq_btn.styleSheet())         # the white edge: it is open
         self.assertNotIn("#f5f8fa", first.eq_btn.styleSheet())
@@ -351,8 +344,8 @@ class PanelTest(WindowCase):
         vocal, out = self.w.row_in.strips[0], self.w.row_out.strips[2]
         panels = [self.open(vocal, "eq"), self.open(out, "dyn"), self.open(out, "eq")]
         self.assertTrue(all(p.isVisible() for p in panels))
-        self.assertEqual(self.order(self.w.row_out)[2:5], [out, panels[2], panels[1]])
-        panels[0].findChild(QToolButton, "fxclose").click()         # its × button
+        self.assertNotIn(panels[2], self.order(self.w.row_out))
+        panels[0].close()
         self.settle()
         self.assertEqual(set(self.w.fx_panels), {("dyn", out.key), ("eq", out.key)})
         panels[1].switches["dyn"].click()                           # the panel edits its strip
@@ -364,13 +357,15 @@ class PanelTest(WindowCase):
         strip, other = self.w.row_in.strips[0], self.w.row_in.strips[4]
         eq = self.open(strip, "eq")
         self.open(other, "dyn")
+        eq.activateWindow()
+        self.settle()
         eq.switches["lc"].setFocus()                                # the keyboard is in the EQ
         QTest.keyClick(eq.switches["lc"], Qt.Key_Escape)
         self.settle()
         self.assertEqual(set(self.w.fx_panels), {("dyn", other.key)})
         self.assertIs(self.w.focusWidget(), strip.eq_btn)           # back on the button
         eq = self.open(strip, "eq")
-        self.assertIs(self.w.focusWidget(), eq)                     # a new panel has the keyboard
+        self.assertIs(QApplication.focusWidget(), eq)               # a new panel has the keyboard
         QTest.keyClick(eq, Qt.Key_W, Qt.ControlModifier)
         self.settle()
         self.assertEqual(set(self.w.fx_panels), {("dyn", other.key)})
@@ -407,9 +402,11 @@ class PanelTest(WindowCase):
         self.assertGreater(out.scroll.horizontalScrollBar().value(), 0)     # scrolled into view
         dyn = self.open(out.strips[-1], "dyn")                      # the strip's own come first
         eq = self.open(out.strips[-1], "eq")
-        self.assertEqual(self.order(out)[-4:], [out.strips[-1], eq, dyn, unit])
+        self.assertIs(self.order(out)[-1], unit)
+        self.assertTrue(eq.isWindow() and dyn.isWindow())
         self.w.rebuild_all()
-        self.assertEqual(self.order(out)[-4:], [out.strips[-1], eq, dyn, unit])
+        self.assertIs(self.order(out)[-1], unit)
+        self.assertTrue(eq.isVisible() and dyn.isVisible())
         unit.rv_on.click()
         self.assertTrue(self.w.st["hw"]["fx"]["reverb"]["on"])
         unit.rv_on.click()
@@ -441,11 +438,12 @@ class PanelTest(WindowCase):
         self.assertEqual(unit.mapTo(out.scroll.viewport(), QPoint()).x(), 4)
         self.assertEqual(out.scroll.verticalScrollBar().value(), 0)
         last = row.strips[-1]
+        before = row.scroll.horizontalScrollBar().value()
         dyn = self.open(last, "dyn")                                    # the strip comes first
-        self.assertEqual(last.visibleRegion().boundingRect().width(), last.width())
-        self.assertFalse(dyn.visibleRegion().isEmpty())
+        self.assertEqual(row.scroll.horizontalScrollBar().value(), before)
+        self.assertTrue(dyn.isWindow() and dyn.isVisible())
 
-    def test_folding_a_row_closes_its_panels(self):
+    def test_folding_a_row_leaves_floating_panels_open(self):
         row, out = self.w.row_in, self.w.row_out
         strip = row.strips[0]
         self.open(strip, "eq")
@@ -454,7 +452,8 @@ class PanelTest(WindowCase):
         self.settle()
         row.fold_btn.click()
         self.settle()
-        self.assertEqual(set(self.w.fx_panels), {("dyn", out.strips[0].key), ("unit", "")})
+        self.assertEqual(set(self.w.fx_panels), {("eq", strip.key),
+                                                 ("dyn", out.strips[0].key), ("unit", "")})
         self.assertFalse(strip.eq_btn.isVisible())
         with mock.patch("openface_mixer.app.QMenu") as menu:        # no EQ in the strip's menu
             self.w.strip_menu(strip, QPoint())
@@ -463,12 +462,12 @@ class PanelTest(WindowCase):
         self.assertNotIn("EQ…", added)
         out.fold_btn.click()
         self.settle()
-        self.assertEqual(self.w.fx_panels, {})
+        self.assertEqual(set(self.w.fx_panels), {("eq", strip.key), ("dyn", out.strips[0].key)})
         self.assertFalse(self.w.fx_btn.isChecked())
         row.fold_btn.click()                                        # unfolding opens nothing
         out.fold_btn.click()
         self.settle()
-        self.assertEqual(self.w.fx_panels, {})
+        self.assertEqual(set(self.w.fx_panels), {("eq", strip.key), ("dyn", out.strips[0].key)})
         self.assertEqual((row.docks, out.docks), ({}, {}))
 
     def test_panels_stay_when_the_strips_are_rebuilt(self):
@@ -487,7 +486,8 @@ class PanelTest(WindowCase):
         self.assertEqual(set(self.w.fx_panels), {("dyn", keep.key), ("eq", keep.key)})
         strip = self.w.strips[keep.key]
         self.assertIsNot(strip, keep)
-        self.assertEqual(self.order(row)[:3], [strip, eq, dyn])     # in the order they were in
+        self.assertNotIn(eq, self.order(row))
+        self.assertNotIn(dyn, self.order(row))
         eq.close()
         self.settle()
         self.assertTrue(dyn.isVisible())
@@ -496,10 +496,10 @@ class PanelTest(WindowCase):
         self.w.st["custom_names"] = True
         self.addCleanup(self.w.st["names"].pop, keep.key)
         self.w.rebuild_all()
-        self.assertEqual(dyn.tag.text(), "Kick")
+        self.assertIn("Kick", dyn.windowTitle())
         self.w.set_color(self.w.strips[keep.key], "#56e39f")
         self.addCleanup(lambda: self.w.set_color(self.w.strips[keep.key], None))
-        self.assertIn("#56e39f", dyn.tag.styleSheet())
+        self.assertTrue(dyn.isVisible())
         dyn.switches["al"].click()                                  # still edits its channel
         self.assertTrue(self.w.st["hw"]["fx"]["in"][keep.channels[0]]["al"])
         dyn.switches["al"].click()
@@ -507,6 +507,7 @@ class PanelTest(WindowCase):
     def test_a_rebuild_leaves_the_row_scrolled_where_it_was(self):
         row = self.w.row_in
         strip = row.strips[20]
+        row.scroll.horizontalScrollBar().setValue(600)
         eq = self.open(strip, "eq")
         bar = row.scroll.horizontalScrollBar()
         at = bar.value()
@@ -518,51 +519,42 @@ class PanelTest(WindowCase):
         self.assertEqual(bar.value(), at)                           # at once: nothing jumps
         self.settle()
         self.assertEqual(bar.value(), at)
-        self.assertEqual(eq.tag.text(), "Snare")
-        self.assertEqual(eq.visibleRegion().boundingRect().width(), eq.width())
+        self.assertIn("Snare", eq.windowTitle())
+        self.assertTrue(eq.isVisible())
 
-    def test_a_panel_fits_a_low_row_and_a_tall_one(self):
-        from openface_mixer import theme
+    def test_floating_panels_are_independent_of_row_height(self):
         strip = self.w.row_in.strips[0]
         eq, dyn = self.open(strip, "eq"), self.open(strip, "dyn")
         self.w.fx_btn.click()
         self.settle()
         unit = self.w.fx_panels[("unit", "")]
-        self.assertLess(strip.height(), 200)                        # three rows in 720 pixels
-        self.assertTrue(eq.low and dyn.low and unit.low)
-        for panel in (eq, dyn, unit):                               # no higher than the strips
-            self.assertLessEqual(panel.minimumSizeHint().height(), strip.minimumSizeHint().height())
-            self.assertEqual(panel.height(), strip.height())
-        wide, dyn_wide = eq.width(), dyn.width()
-        self.w.row_play.set_folded(True)                            # the open rows get its height
-        self.settle()
-        self.assertGreater(strip.height(), 250)
-        self.assertFalse(eq.low or unit.low)
-        for panel in (eq, unit):                    # the tall layout fits where it is used
-            self.assertLessEqual(panel.minimumSizeHint().height(), theme.px(panel.TALL))
-        self.assertLess(eq.width(), wide)                           # the curve is over the knobs
-        self.assertEqual(eq.height(), strip.height())
-        self.assertGreater(dyn.curve.width(), 150)
+        sizes = (eq.size(), dyn.size())
+        self.assertTrue(eq.isWindow() and dyn.isWindow())
+        self.assertFalse(unit.isWindow())
         self.addCleanup(lambda: (self.w.resize(1280, 720), self.settle()))
-        self.w.resize(1280, 1080)                                   # three rows of 1080 pixels
-        self.w.row_play.set_folded(False)
+        self.w.resize(1280, 1080)
         self.settle()
-        self.assertGreater(strip.height(), 290)
-        self.assertFalse(eq.low or dyn.low or unit.low)
-        self.assertLessEqual(dyn.minimumSizeHint().height(), theme.px(dyn.TALL))
-        self.assertLess(dyn.width(), dyn_wide - 40)                 # three rows of knobs: narrower
-        self.assertEqual(dyn.height(), strip.height())
-        self.w.resize(1280, 720)
-        self.settle()
-        self.assertTrue(eq.low and dyn.low and unit.low)
-        self.assertEqual((eq.width(), dyn.width()), (wide, dyn_wide))
+        self.assertEqual((eq.size(), dyn.size()), sizes)
+        self.assertTrue(eq.isVisible() and dyn.isVisible())
+        for panel in (eq, dyn):
+            self.assertLessEqual(panel.width(), panel.screen().availableGeometry().width())
+            self.assertLessEqual(panel.height(), panel.screen().availableGeometry().height())
+            panel.resize(240, 150)
+            self.settle()
+            controls = ([panel.presets_btn, panel.reset_btn] + list(panel.knobs.values()) +
+                        list(panel.switches.values()) + panel.findChildren(QComboBox))
+            for control in controls:
+                panel.scroll.ensureWidgetVisible(control)
+                self.settle()
+                self.assertTrue(panel.scroll.viewport().rect().contains(
+                    control.mapTo(panel.scroll.viewport(), control.rect().center())))
 
 
 class RoomEqTest(WindowCase):
     """The UCX II's Room EQ is too tall for a row: it stays a window of its own."""
     device = "ucx2"
 
-    def test_room_eq_is_a_window_and_eq_is_not(self):
+    def test_room_eq_and_channel_eq_are_separate_windows(self):
         out = self.w.row_out.strips[0]
         self.w.open_fx_panel(out, "room")
         self.w.open_fx_panel(out, "eq")
@@ -573,17 +565,17 @@ class RoomEqTest(WindowCase):
         self.assertGreaterEqual(room.height(), room.layout().sizeHint().height())
         self.assertGreater(room.height(), 350)                      # three rows of knobs
         self.assertIn(out.name, room.windowTitle())
-        self.assertFalse(eq.isWindow())
-        self.assertEqual(list(self.w.row_out.docks), [eq])
+        self.assertTrue(eq.isWindow())
+        self.assertEqual(list(self.w.row_out.docks), [])
         self.w.open_fx_panel(out, "room")                           # again: the same window
         self.assertIs(self.w.fx_panels[("room", out.key)], room)
         self.w.row_out.set_folded(True)                             # folding leaves the window
         self.settle()
         self.addCleanup(self.w.row_out.set_folded, False)
-        self.assertEqual(set(self.w.fx_panels), {("room", out.key)})
+        self.assertEqual(set(self.w.fx_panels), {("room", out.key), ("eq", out.key)})
         QTest.keyClick(room, Qt.Key_Escape)
         self.settle()
-        self.assertEqual(self.w.fx_panels, {})
+        self.assertEqual(set(self.w.fx_panels), {("eq", out.key)})
 
 
 class NoEffectsTest(WindowCase):

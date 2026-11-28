@@ -15,7 +15,7 @@ Channel numbers are the card's own (for inputs, playback, outputs, mixer and met
            0/1 analog, 6/7 phones (outputs only), 8/9 AES, 10/11 S/PDIF, ADAT from 12 (8, 4 or 2
            channels). 2-5 belong to the optional AI4S/AO4S extension boards, left out for now.
   AES      AES 1-16 at every speed.
-The MADI cards are left out: their 64 channels don't fit the 36-channel mix model.
+The MADI cards are left out: their 64-channel device models are not implemented here.
 """
 import re
 

@@ -2,9 +2,9 @@
 
 Concepts
 --------
-* Sources are mono channels: up to 36 hardware inputs ("in") and 36 playback channels from the
-  computer ("play"), the RayDAT's counts. Each device (devices.py) uses a subset.
-* Outputs are handled in stereo pairs (up to 18; on the Digiface pair 16 is the headphones).
+* Sources are mono channels: up to 94 hardware inputs ("in") and 94 playback channels from the
+  computer ("play"), the Fireface UFX III's counts. Each device (devices.py) uses a subset.
+* Outputs are handled in stereo pairs (up to 47).
 * A *send* is the level (dB, or None for -inf) and pan (-1..1) of one source channel into one
   output pair. The GUI's faders show the sends into the currently selected output pair, which
   is TotalMix's "submix" workflow.
@@ -30,7 +30,7 @@ import math
 import sys
 from array import array
 
-N_IN, N_PLAY, N_OUT = 36, 36, 36
+N_IN, N_PLAY, N_OUT = 94, 94, 94
 N_SRC = N_IN + N_PLAY
 N_PAIRS = N_OUT // 2
 N_GROUPS = 4
@@ -43,7 +43,7 @@ FADER_MIN_DB = -80.0     # below this a fader snaps to -inf
 STATE_VERSION = 6        # 6: mono channels pan with constant power (convert_pan_law)
 # Keys of the state that make up a "mix" (what presets store). UI-only keys are left out.
 MIX_KEYS = ("stereo", "mute", "sends", "out", "groups", "unlinked", "mirror", "mute_groups",
-            "solo_groups")
+            "solo_groups", "input_width", "play_width")
 # Keys of the state that make up a channel layout (what layout presets store): what is shown,
 # never what is heard.
 LAYOUT_KEYS = ("hidden", "hidden_strips", "folded", "custom_names")
@@ -138,6 +138,8 @@ def default_state(selected=N_PAIRS - 1):
         "tab": 0,                         # 0 = Mixer, 1 = Matrix
         "active_slot": None,              # last recalled preset slot
         "stereo": {"in": [False] * (N_IN // 2), "play": [True] * (N_PLAY // 2)},
+        "input_width": [1.0] * (N_IN // 2),
+        "play_width": [1.0] * (N_PLAY // 2),
         "mute": {"in": [False] * N_IN, "play": [False] * N_PLAY},
         "solo": {"in": [False] * N_IN, "play": [False] * N_PLAY},   # not saved, see save_state
         # sends[kind][channel][pair] = [gain_db or None (-inf), pan -1..1]
@@ -153,6 +155,10 @@ def default_state(selected=N_PAIRS - 1):
         "mute_groups": [{"on": False, "sends": []} for _ in range(N_GROUPS)],
         "solo_groups": {},                # source strip key -> solo group 1..4
         "trim": False,                    # Trim Gains: a fader moves all of its channel's sends
+        "strip_submix": {},               # source strip key -> individually selected output pair
+        "send_levels": {},                # source channel key -> last audible level by pair
+        "fx_last": {},                    # last enabled FX level by strip
+        "fx_presets": [None] * 10,
         "names": {},                      # strip key -> custom name
         "colors": {},                     # strip key -> "#rrggbb" (TotalMix's channel colours)
         "icons": {},                      # strip key -> icon name (theme.CHANNEL_ICONS)
@@ -244,6 +250,12 @@ def checked_mix(mix, strict=True):
             outs.append({"gain": level(o["gain"]), "mute": o["mute"]})
         return outs + full[len(outs):]
 
+    def widths(v, full):
+        if not isinstance(v, list):
+            return bad(full)
+        return [max(-1.0, min(1.0, x)) if is_num(x) else bad(d)
+                for x, d in zip(v, full)] + full[len(v):]
+
     def groups(v, _full, sources=False):
         if not isinstance(v, dict):
             return bad({})
@@ -296,12 +308,13 @@ def checked_mix(mix, strict=True):
     checks = {"stereo": both_kinds(flags), "mute": both_kinds(flags), "sends": both_kinds(sends),
               "out": outputs, "groups": groups, "unlinked": unlinked, "mirror": mirror,
               "mute_groups": mute_groups,
-              "solo_groups": lambda v, full: groups(v, full, sources=True)}
+              "solo_groups": lambda v, full: groups(v, full, sources=True),
+              "input_width": widths, "play_width": widths}
     checked = {k: checks[k](mix[k], base[k]) for k in MIX_KEYS if k in mix}
     if "stereo" in checked:             # links from a file without them: nothing was kept
         checked.setdefault("unlinked", {})
     if "sends" in checked:              # a mix from before mirrors and mute and solo groups
-        for k in ("mirror", "mute_groups", "solo_groups"):
+        for k in ("mirror", "mute_groups", "solo_groups", "input_width", "play_width"):
             checked.setdefault(k, base[k])
     return checked
 
@@ -348,6 +361,28 @@ def upgrade_state(st, selected=N_PAIRS - 1, strict=False):
     st["layouts"] = checked_layouts(st["layouts"])
     if not is_index(st["selected"], N_PAIRS):
         st["selected"] = selected
+    selections = st["strip_submix"]
+    st["strip_submix"] = ({k: p for k, p in selections.items()
+                           if isinstance(k, str) and len(k) <= len("play:") + len(str(N_PLAY - 1))
+                           and valid_key(k) and k.startswith(("in:", "play:"))
+                           and is_index(p, N_PAIRS)} if isinstance(selections, dict) else {})
+    levels = st["send_levels"]
+    st["send_levels"] = ({
+        k: {p: v for p, v in values.items() if isinstance(p, str) and p.isascii()
+            and p.isdigit() and len(p) <= len(str(N_PAIRS - 1)) and int(p) < N_PAIRS and is_num(v)
+            and FADER_MIN_DB <= v <= FADER_MAX_DB}
+        for k, values in levels.items()
+        if isinstance(k, str) and len(k) <= len("play:") + len(str(N_PLAY - 1))
+        and valid_key(k) and k.startswith(("in:", "play:")) and isinstance(values, dict)
+    } if isinstance(levels, dict) else {})
+    levels = st["fx_last"]
+    st["fx_last"] = ({k: v for k, v in levels.items()
+                      if isinstance(k, str) and len(k) <= len("play:") + len(str(N_PLAY - 1))
+                      and valid_key(k) and is_num(v) and -65.0 < v <= 0.0}
+                     if isinstance(levels, dict) else {})
+    presets = st["fx_presets"]
+    st["fx_presets"] = ((presets[:10] + [None] * 10)[:10]
+                        if isinstance(presets, list) else [None] * 10)
     st["tab"] = 1 if st["tab"] == 1 else 0
     if not is_index(st["active_slot"], N_SLOTS):
         st["active_slot"] = None
@@ -390,7 +425,7 @@ def convert_pan_law(mix):
     return mix
 
 
-def compute_matrix(st, solo=True):
+def compute_matrix(st, solo=True, input_width=False, playback_width=False):
     """Flatten the sends into gains[out * N_SRC + src] (array of float32, out-major).
 
     Pan, source mutes and solo are folded in; output masters are not (see compute_out_gains).
@@ -417,11 +452,14 @@ def compute_matrix(st, solo=True):
                 if lin == 0.0:
                     continue
                 s = base + c
-                if stereo:      # linked pair: L -> L, R -> R, pan is the balance of the two
-                    if left:
-                        g[(2 * p) * N_SRC + s] += lin * min(1.0, 1.0 - pan)
-                    else:
-                        g[(2 * p + 1) * N_SRC + s] += lin * min(1.0, 1.0 + pan)
+                if stereo:
+                    use_width = input_width if kind == "in" else playback_width
+                    width_key = "input_width" if kind == "in" else "play_width"
+                    width = st[width_key][c // 2] if use_width else 1.0
+                    direct, cross = (1.0 + width) / 2.0, (1.0 - width) / 2.0
+                    gl, gr = min(1.0, 1.0 - pan), min(1.0, 1.0 + pan)
+                    g[(2 * p) * N_SRC + s] += lin * gl * (direct if left else cross)
+                    g[(2 * p + 1) * N_SRC + s] += lin * gr * (cross if left else direct)
                 else:           # mono: panned into both sides
                     gl, gr = pan_gains(pan)
                     g[(2 * p) * N_SRC + s] += lin * gl
@@ -505,7 +543,7 @@ def get_strip_db(st, key):
     if kind == "out":
         g = st["out"][idx]["gain"]
     else:
-        g = st["sends"][kind][idx][submix_of(st, st["selected"])][0]
+        g = st["sends"][kind][idx][strip_submix(st, key)][0]
     return NEG_INF if g is None else g
 
 
@@ -516,7 +554,7 @@ def set_strip_db(st, key, db):
         st["out"][idx]["gain"] = val
     else:
         for c in strip_channels(st, kind, idx):
-            st["sends"][kind][c][submix_of(st, st["selected"])][0] = val
+            st["sends"][kind][c][strip_submix(st, key)][0] = val
 
 
 def display_name(st, key, standard):
@@ -599,6 +637,11 @@ def group_follow(st, key, old_db, new_db):
 def submix_of(st, pair):
     """The pair whose sends pair plays: the one it mirrors, or itself."""
     return st["mirror"].get(strip_key("out", pair), pair)
+
+
+def strip_submix(st, key):
+    """The actual send pair edited by this source strip."""
+    return submix_of(st, st.get("strip_submix", {}).get(key, st["selected"]))
 
 
 def copy_mix(st, pair):
@@ -686,7 +729,7 @@ def trim_sends(st, key, old_db, new_db):
         set_strip_db(st, key, new_db)
     delta = new_db - old_db
     chans = strip_channels(st, kind, idx)
-    sel = submix_of(st, st["selected"])
+    sel = strip_submix(st, key)
     own = st["unlinked"].get(key) if len(chans) == 2 else None
     rows = [(row, sel) for row in (st["sends"][kind][c] for c in chans)]
     rows += [(row, None) for row in own["sends"]] if own else []

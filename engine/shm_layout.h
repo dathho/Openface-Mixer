@@ -14,15 +14,15 @@
 
 #include <stdint.h>
 
-#define OFM_N_IN    36                      /* hardware inputs (RayDAT: 36 at 1x speed) */
-#define OFM_N_PLAY  36                      /* playback channels from the computer */
+#define OFM_N_IN    94                      /* hardware inputs (Fireface UFX III: 94) */
+#define OFM_N_PLAY  94                      /* playback channels from the computer */
 #define OFM_N_SRC   (OFM_N_IN + OFM_N_PLAY) /* mixer sources: inputs then playback */
-#define OFM_N_OUT   36                      /* hardware outputs */
+#define OFM_N_OUT   94                      /* hardware outputs */
 
 #define OFM_SHM_MAGIC   0x584d464fu /* "OFMX" in little-endian byte order */
-#define OFM_N_DEV_CMD 4096                  /* device setting command slots (802/UCX II effects) */
+#define OFM_N_DEV_CMD 4096                  /* device setting command slots (802/UFX/UCX II effects) */
 
-#define OFM_SHM_VERSION 9
+#define OFM_SHM_VERSION 10
 
 /* Header is exactly 64 bytes; all fields but gui_heartbeat are written by the engine. */
 struct ofm_shm {

@@ -3,7 +3,7 @@ of workspaces (everything for one interface)."""
 import json
 from pathlib import Path
 
-from . import arc
+from . import arc, fx
 from .config import BAD_FILE, atomic_write, load_meter_prefs, ready_state
 from .devices import DEVICES
 from .model import N_SLOTS, checked_mix, convert_pan_law, is_index, upgrade_state
@@ -16,6 +16,36 @@ WORKSPACE_VERSION = 1   # the parts inside have their own (state, presets)
 # settings, which belong to this computer's network (a file must not open a port), and the
 # desktop sinks and sources, which this computer's programs play to and record from
 NOT_IN_WORKSPACE = ("solo", "remote", "sinks")
+
+
+def load_channel_fx_presets(path):
+    """Read shared EQ and Dynamics presets, rejecting damaged files without overwriting them."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return {"eq": {}, "dyn": {}}
+    except (ValueError, UnicodeError, RecursionError):
+        raise ValueError("The channel effects preset file is damaged.") from None
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        raise ValueError("The channel effects preset file is damaged or unsupported.")
+    banks = {}
+    for kind in ("eq", "dyn"):
+        bank = data.get(kind)
+        if not isinstance(bank, dict):
+            raise ValueError("The channel effects preset file is damaged.")
+        for name, preset in bank.items():
+            if (not isinstance(name, str) or not name.strip() or not isinstance(preset, dict)
+                    or not isinstance(preset.get("model"), str)
+                    or preset["model"] not in fx.MODELS):
+                raise ValueError("The channel effects preset file is damaged.")
+            model = fx.MODELS[preset["model"]]
+            fx.prepare_channel_preset(kind, preset.get("data"), model, model)
+        banks[kind] = bank
+    return banks
+
+
+def save_channel_fx_presets(path, banks):
+    atomic_write(Path(path), json.dumps({"version": 1, **banks}, indent=1))
 
 
 def read_mix(mix, data):

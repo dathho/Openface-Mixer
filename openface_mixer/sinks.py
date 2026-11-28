@@ -47,7 +47,8 @@ def clean_name(text):
 
 def engine_name(dev):
     """The interface as the engine names it in the playback sink ("Fireface 802 USB")."""
-    return dev.name.replace("RME ", "").replace("HDSPe ", "").replace(" (USB)", " USB")
+    return (dev.name.replace("RME ", "").replace("HDSPe ", "")
+            .replace(" (USB)", " USB").replace(" (FireWire)", " FireWire"))
 
 
 def default_pair(dev):

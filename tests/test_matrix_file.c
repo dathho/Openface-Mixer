@@ -14,6 +14,9 @@
 #define OLD_OUT  34
 #define OLD_SRC  66
 #define OLD_IN   32
+#define PREVIOUS_OUT 36
+#define PREVIOUS_SRC 72
+#define PREVIOUS_IN  36
 
 static int failed;
 static char path[] = "/tmp/ofm-matrix-test-XXXXXX";
@@ -76,7 +79,7 @@ static void refused(const char *what)
 /* a whole current file: every gain 0.25, every output master 0.5 */
 static void current_file(void)
 {
-	start("OFM4");
+	start("OFM5");
 	put_floats(N_GAINS, 0.25f);
 	put_floats(OFM_N_OUT, 0.5f);
 }
@@ -108,15 +111,27 @@ static void test_default(void)
 static void test_known_formats(void)
 {
 	current_file();
-	expect(load() == 0, "OFM4 refused");
-	expect(shm.gain[35][71] == 0.25f && shm.out_gain[35] == 0.5f, "OFM4 gains");
+	expect(load() == 0, "OFM5 refused");
+	expect(shm.gain[93][187] == 0.25f && shm.out_gain[93] == 0.5f, "OFM5 gains");
 	expect(shm.dev_config == 0 && shm.dev_cmd[0] == 0, "no device block must clear the settings");
 
 	current_file();
 	device_block(OFM_N_DEV_CMD, OFM_N_DEV_CMD);
-	expect(load() == 0, "OFM4 with OFD2 refused");
+	expect(load() == 0, "OFM5 with OFD2 refused");
 	expect(shm.gain[0][0] == 0.25f && shm.dev_config == 0x1234 && shm.dev_cmd[0] == 1 &&
 	       shm.dev_cmd[OFM_N_DEV_CMD - 1] == OFM_N_DEV_CMD, "OFD2 settings");
+
+	start("OFM4");
+	for (int o = 0; o < PREVIOUS_OUT; o++)
+		for (int k = 0; k < PREVIOUS_SRC; k++)
+			put_floats(1, k < PREVIOUS_IN ? 0.25f : 0.75f);
+	put_floats(PREVIOUS_OUT, 0.5f);
+	expect(load() == 0, "previous OFM4 format refused");
+	expect(shm.gain[35][35] == 0.25f && shm.gain[35][36] == 0.0f &&
+	       shm.gain[35][OFM_N_IN] == 0.75f && shm.gain[35][OFM_N_IN + 35] == 0.75f &&
+	       shm.gain[35][OFM_N_IN + 36] == 0.0f && shm.gain[36][0] == 0.0f &&
+	       shm.out_gain[35] == 0.5f && shm.out_gain[36] == 0.0f,
+	       "previous OFM4 layout not expanded");
 
 	/* the old 34 x 66 layout: its playback columns move up to source 36 */
 	for (int with_mode = 0; with_mode < 2; with_mode++) {
@@ -151,7 +166,7 @@ static void test_refused(void)
 	put_floats(OLD_OUT * OLD_SRC, 1.0f);
 	refused("a version 1 gain table was loaded");
 
-	start("OFM5");
+	start("OFM6");
 	put_floats(N_GAINS + OFM_N_OUT, 0.25f);
 	refused("an unknown format was loaded");
 

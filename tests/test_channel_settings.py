@@ -14,6 +14,60 @@ except ImportError:
 
 
 @unittest.skipUnless(QApplication, "needs PySide6")
+class UFXSettingsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_device_channel_popups_and_hiz_gain(self):
+        from PySide6.QtWidgets import QDoubleSpinBox
+        from openface_mixer.channel_settings import ChannelSettings
+        from openface_mixer.devices import DEVICES
+        from openface_mixer.model import default_state
+
+        for key in ("ufx", "ufxfw", "ufx2", "ufx3", "ufxplus"):
+            dev = DEVICES[key]
+            st = default_state()
+            dev.upgrade_settings(st)
+            for kind, channels in (("in", [0, 1]), ("in", [8, 9]),
+                                   ("out", [0, 1]), ("out", [8, 9])):
+                with self.subTest(device=key, kind=kind, channels=channels):
+                    popup = ChannelSettings(dev, st["hw"], kind, channels, "test")
+                    self.addCleanup(popup.deleteLater)
+                    if key == "ufxplus" and kind == "in" and channels == [8, 9]:
+                        gain = popup.findChild(QDoubleSpinBox)
+                        hiz = next(box for box in popup.findChildren(QCheckBox)
+                                   if box.text() == "Hi-Z (instrument)")
+                        hiz.click()
+                        self.assertEqual(st["hw"]["in"]["gain"][8:10], [8, 8])
+                        self.assertEqual(gain.value(), 8)
+
+
+class UFXWindowTest(WindowCase):
+    device = "ufx"
+
+    def test_device_window_builds(self):
+        self.assertIn("in:8", self.w.strips)
+        self.assertIn("out:4", self.w.strips)
+
+
+class UFXFireWireWindowTest(UFXWindowTest):
+    device = "ufxfw"
+
+
+class UFX2WindowTest(UFXWindowTest):
+    device = "ufx2"
+
+
+class UFX3WindowTest(UFXWindowTest):
+    device = "ufx3"
+
+
+class UFXPlusWindowTest(UFXWindowTest):
+    device = "ufxplus"
+
+
+@unittest.skipUnless(QApplication, "needs PySide6")
 class Fireface802Test(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

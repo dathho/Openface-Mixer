@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sound/asequencer.h>
 
 #include "../engine/backend.h"
 #include "../engine/digiface_usb.h"   /* DFU_STATE_* */
@@ -40,7 +41,7 @@ static void put_word(uint8_t *p, uint32_t w)
 
 /* ---------- what the backends send, to a fake port ---------- */
 
-#define MAX_SENT 8192
+#define MAX_SENT 20000
 
 static struct {
 	int subid;
@@ -97,7 +98,8 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	s.gain[0][OFM_N_IN] = 1.0f;          /* playback 1 to output 1 */
 	s.gain[1][2] = 0.5f;                 /* input 3 to output 2 */
 	s.gain[2][0] = 1.0f;                 /* into a muted output */
-	s.gain[3][OFM_N_IN - 1] = 1.0f;      /* a source the interface doesn't have */
+	if (!m->mixer_v2)
+		s.gain[3][OFM_N_IN - 1] = 1.0f;  /* a source the interface doesn't have */
 	s.out_gain[0] = s.out_gain[1] = s.out_gain[3] = 1.0f;
 	s.dev_cmd[0] = 0x3d200001;           /* three settings, with unused slots between */
 	s.dev_cmd[7] = 0x00410123;
@@ -109,15 +111,16 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	port_room = 1 << 20;
 	check("first sync", be->sync(h, &s, true), 0);
 	check("everything sent", n_sent, full);
-	check("first: input 1 to output 1, off", sent[0].word, ff802_parity(ff802_mixer_cmd(0, 0, 0)));
+	check("first: input 1 to output 1, off", sent[0].word,
+	      ff802_parity(ffusb_mix_cmd(m, 0, 0, 0.0f)));
 	check("playback 1 to output 1", sent[m->n_src_in].word,
-	      ff802_parity(ff802_mixer_cmd(0, FF802_PLAY_SRC, 0x9000)));
+	      ff802_parity(ffusb_mix_cmd(m, 0, m->n_src_in, 1.0f)));
 	check("output 1 volume after its crosspoints", sent[n_src].word,
 	      ff802_parity(ffusb_vol_cmd(m, 0, 0)));
 	check("input 3 to output 2", sent[n_src + 1 + 2].word,
-	      ff802_parity(ff802_mixer_cmd(1, 2, 0x4000)));
+	      ff802_parity(ffusb_mix_cmd(m, 1, 2, 0.5f)));
 	check("a muted output's crosspoints are off", sent[2 * (n_src + 1)].word,
-	      ff802_parity(ff802_mixer_cmd(2, 0, 0)));
+	      ff802_parity(ffusb_mix_cmd(m, 2, 0, 0.0f)));
 	check("and its volume at the bottom", sent[2 * (n_src + 1) + n_src].word,
 	      ff802_parity(ffusb_vol_cmd(m, 2, -650)));
 	check("settings last, in slot order", sent[full - 3].word, ff802_parity(0x3d200001));
@@ -138,7 +141,7 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	s.dev_cmd[7] = 0x00410124;
 	check("change", be->sync(h, &s, false), 0);
 	check("two writes", n_sent, 2);
-	check("the crosspoint", sent[0].word, ff802_parity(ff802_mixer_cmd(1, 2, 0x9000)));
+	check("the crosspoint", sent[0].word, ff802_parity(ffusb_mix_cmd(m, 1, 2, 1.0f)));
 	check("the setting", sent[1].word, ff802_parity(0x00410124));
 
 	/* muting an output switches its crosspoints off, then lowers its volume */
@@ -147,7 +150,7 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	check("mute", be->sync(h, &s, false), 0);
 	check("crosspoint and volume", n_sent, 2);
 	check("crosspoint off first", sent[0].word,
-	      ff802_parity(ff802_mixer_cmd(0, FF802_PLAY_SRC, 0)));
+	      ff802_parity(ffusb_mix_cmd(m, 0, m->n_src_in, 0.0f)));
 	check("then the volume", sent[1].word, ff802_parity(ffusb_vol_cmd(m, 0, -650)));
 	check("one route left", be->routes(h), 1);
 
@@ -210,6 +213,52 @@ int main(void)
 	ffusb_port = (struct ffusb_port){ fake_write, fake_room };
 	check_sends(&ofm_backend_ff802usb, &ff802usb_model);
 	check_sends(&ofm_backend_ucx2, &ucx2usb_model);
+	check_sends(&ofm_backend_ufx, &ufxusb_model);
+	check_sends(&ofm_backend_ufx2, &ufx2usb_model);
+	check_sends(&ofm_backend_ufx3, &ufx3usb_model);
+	check_sends(&ofm_backend_ufxplus, &ufxplususb_model);
+
+	check("UFX+ card match", ofm_card_match("Fireface UFX+ (123)", ufxplususb_model.card), 1);
+	check("UFX II is not UFX+", ofm_card_match("Fireface UFX II", ufxplususb_model.card), 0);
+	check("UFX III is not UFX+", ofm_card_match("Fireface UFX III", ufxplususb_model.card), 0);
+	check("UFX+ is not original UFX", ofm_card_match("Fireface UFX+ (123)", ufxusb_model.card),
+	      0);
+	unsigned int duplex = SNDRV_SEQ_PORT_CAP_READ | SNDRV_SEQ_PORT_CAP_WRITE |
+			      SNDRV_SEQ_PORT_CAP_SUBS_READ | SNDRV_SEQ_PORT_CAP_SUBS_WRITE;
+	unsigned int caps[] = { 1u << 9, duplex, duplex, duplex };
+	check("UFX+ last port", ffusb_select_control_port(-1, caps, 4), 3);
+	check("fixed port ignores UMP", ffusb_select_control_port(1, caps, 4), 2);
+	check("UFX+ incomplete ports", ffusb_select_control_port(-1, caps, 3), -1);
+	caps[3] = SNDRV_SEQ_PORT_CAP_READ;
+	check("UFX+ refuses an unusable last port", ffusb_select_control_port(-1, caps, 4), -1);
+	check("UFX+ input unity", ffusb_mix_cmd(&ufxplususb_model, 0, 0, 1.0f), 0x40000000);
+	check("UFX+ right input unity", ffusb_mix_cmd(&ufxplususb_model, 1, 0, 1.0f),
+	      0x40008000);
+	check("UFX+ playback", ffusb_mix_cmd(&ufxplususb_model, 0, 94, 1.0f), 0x57800000);
+	check("UFX+ mixer mute", ffusb_mix_cmd(&ufxplususb_model, 0, 0, 0.0f), 0x40003448);
+	check("UFX+ last output volume", ffusb_vol_cmd(&ufxplususb_model, 93, -650),
+	      0x2310fd76);
+
+	check("UFX input mixer", ffusb_mix_cmd(&ufxusb_model, 0, 0, 1.0f),
+	      ff802_mixer_cmd(0, 0, ff802usb_encode_gain(1.0f)));
+	check("UFX output volume address", ffusb_vol_cmd(&ufxusb_model, 0, -650),
+	      0x1e00fd76);
+	check("UFX II input mixer unity", ffusb_mix_cmd(&ufx2usb_model, 0, 0, 1.0f),
+	      0x40004000);
+	check("UFX II playback mixer", ffusb_mix_cmd(&ufx2usb_model, 0, 30, 1.0f),
+	      0x47804000);
+	check("UFX II output volume address", ffusb_vol_cmd(&ufx2usb_model, 29, -650),
+	      0x0b10fd76);
+	check("UFX III input mixer unity", ffusb_mix_cmd(&ufx3usb_model, 0, 0, 1.0f),
+	      0x40004000);
+	check("UFX III right mixer channel", ffusb_mix_cmd(&ufx3usb_model, 1, 0, 1.0f),
+	      0x4000c000);
+	check("UFX III playback mixer", ffusb_mix_cmd(&ufx3usb_model, 0, 94, 1.0f),
+	      0x57804000);
+	check("UFX III mixer minimum gain", ffusb_mix_cmd(&ufx3usb_model, 0, 0, 0.0f),
+	      0x40007d76);
+	check("UFX III output volume address", ffusb_vol_cmd(&ufx3usb_model, 93, -650),
+	      0x2310fd76);
 
 	/* oscmix's protocol notes: mute output 3 (register 0x0582 = 1), no parity bit */
 	static const uint8_t mute[] = { 0xf0, 0x00, 0x20, 0x0d, 0x10, 0x00,

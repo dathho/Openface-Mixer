@@ -6,10 +6,10 @@
  * DSP mixer, sending only what changed, so monitoring happens inside the interface with no
  * added latency, as with TotalMix. The device's level meters come back the same way, read at
  * full rate only while a GUI looks at them (it counts up gui_heartbeat as it reads). The
- * device is a backend (backend.h): the Digiface USB over USB (digiface_usb.c), the
- * Fireface 802, 800 or 400 over FireWire (fireface_fw.c), the Fireface 802 or UCX II over USB
- * in Class Compliant mode (fireface_usb.c), or an HDSPe RayDAT, AIO, AIO Pro or AES PCIe card
- * through its kernel driver (hdspe.c).
+ * device is a backend (backend.h): the Digiface USB over USB (digiface_usb.c), the Fireface 802,
+ * UFX, 800 or 400 over FireWire (fireface_fw.c), the Fireface 802, UCX II, UFX, UFX II, UFX III or UFX+
+ * over USB in Class Compliant mode (fireface_usb.c), or an HDSPe RayDAT, AIO, AIO Pro or AES PCIe
+ * card through its kernel driver (hdspe.c).
  *
  * The engine also makes the desktop's sinks and sources on the interface's channels (sinks.conf,
  * written by the GUI; without one the "Openface Mixer Playback" sink on playback 1/2) and links
@@ -21,8 +21,8 @@
  * It exits with 3 when another engine has the device.
  *
  * Options:
- *   --device KEY    digiface (default), ff802, ff802usb, ucx2, ff800, ff400, raydat, aio,
- *                   aiopro or aes
+ *   --device KEY    digiface (default), ff802, ufxfw, ff802usb, ucx2, ufx, ufx2, ufx3, ufxplus, ff800,
+ *                   ff400, raydat, aio, aiopro or aes
  *   --no-sink       don't create the desktop sinks and sources
  *   --no-autolink   don't link them to the interface (useful for testing with pw-link)
  */
@@ -1000,7 +1000,9 @@ int main(int argc, char *argv[])
 	struct data d = { 0 };
 
 	static const struct ofm_backend *const backends[] = {
-		&ofm_backend_digiface, &ofm_backend_ff802, &ofm_backend_ff802usb, &ofm_backend_ucx2,
+		&ofm_backend_digiface, &ofm_backend_ff802, &ofm_backend_ufxfw,
+		&ofm_backend_ff802usb, &ofm_backend_ucx2,
+		&ofm_backend_ufx, &ofm_backend_ufx2, &ofm_backend_ufx3, &ofm_backend_ufxplus,
 		&ofm_backend_ff800, &ofm_backend_ff400, &ofm_backend_raydat, &ofm_backend_aio,
 		&ofm_backend_aiopro, &ofm_backend_aes,
 	};

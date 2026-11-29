@@ -1,5 +1,5 @@
 /*
- * RME Fireface 802, 800 and 400 as engine backends: DSP mixer, settings and meters over
+ * RME Fireface 802, UFX, 800 and 400 as engine backends: DSP mixer, settings and meters over
  * FireWire. See fireface_fw.h for the protocols.
  */
 #include <dirent.h>
@@ -23,6 +23,7 @@
 
 #define RME_OUI            0x000a35
 #define FF802_UNIT_VERSION 0x000005   /* SND_FF_UNIT_VERSION_802 in the kernel driver */
+#define UFX_UNIT_VERSION   0x000003   /* SND_FF_UNIT_VERSION_UFX in the kernel driver */
 
 #define REG_CONFIG  0xffff00000014ull
 #define REG_DSP     0xffff0000001cull
@@ -48,6 +49,7 @@
 
 struct ff802 {
 	struct fwdev fw;   /* first: see out_node() */
+	unsigned long unit_version;
 
 	uint32_t sent_gain[FF802_N_OUT][FF802_N_SRC];   /* encoded, or UNSENT */
 	uint32_t sent_vol[FF802_N_OUT];
@@ -438,14 +440,25 @@ static void forget_sent(struct ff802 *f)
 	f->routes = 0;
 }
 
-static void *create(void)
+static void *create_model(unsigned long unit_version)
 {
 	struct ff802 *f = calloc(1, sizeof(*f));
 	if (f == NULL)
 		return NULL;
 	f->fw.fd = -1;
+	f->unit_version = unit_version;
 	forget_sent(f);
 	return f;
+}
+
+static void *create(void)
+{
+	return create_model(FF802_UNIT_VERSION);
+}
+
+static void *create_ufx(void)
+{
+	return create_model(UFX_UNIT_VERSION);
 }
 
 static void close_dev(void *h)
@@ -470,7 +483,7 @@ static int open_dev(void *h)
 {
 	struct ff802 *f = h;
 	bool was_open = f->fw.fd >= 0;
-	int r = fw_open(&f->fw, FF802_UNIT_VERSION);
+	int r = fw_open(&f->fw, f->unit_version);
 	if (!was_open && r == DFU_STATE_ACTIVE)
 		forget_sent(f);
 	return r;
@@ -564,6 +577,23 @@ const struct ofm_backend ofm_backend_ff802 = {
 	.meter_us = 30000,
 	.meter_idle_us = 1000000,
 	.create = create,
+	.destroy = destroy,
+	.open = open_dev,
+	.close = close_dev,
+	.is_open = is_open,
+	.status = status,
+	.sync = sync_mix,
+	.routes = routes,
+	.meters = meters,
+};
+
+const struct ofm_backend ofm_backend_ufxfw = {
+	.key = "ufxfw",
+	.name = "Fireface UFX FireWire",
+	.out_node = out_node,
+	.meter_us = 30000,
+	.meter_idle_us = 1000000,
+	.create = create_ufx,
 	.destroy = destroy,
 	.open = open_dev,
 	.close = close_dev,

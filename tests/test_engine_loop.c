@@ -184,18 +184,18 @@ static struct ofm_shm *check_shm(void)
 	/* the layout the GUI's constants (openface_mixer/engine.py, tests/test_engine.py) mirror */
 	check("header size", offsetof(struct ofm_shm, gain), 64);
 	check("gui_heartbeat", offsetof(struct ofm_shm, gui_heartbeat), 4 * 13);
-	check("out_gain", offsetof(struct ofm_shm, out_gain), 10432);
-	check("peak_src", offsetof(struct ofm_shm, peak_src), 10576);
-	check("peak_out", offsetof(struct ofm_shm, peak_out), 10864);
-	check("dev_config", offsetof(struct ofm_shm, dev_config), 11008);
-	check("dev_cmd", offsetof(struct ofm_shm, dev_cmd), 11012);
-	check("rms_src", offsetof(struct ofm_shm, rms_src), 27396);
-	check("rms_out", offsetof(struct ofm_shm, rms_out), 27684);
-	check("over_src", offsetof(struct ofm_shm, over_src), 27828);
-	check("over_out", offsetof(struct ofm_shm, over_out), 28116);
-	check("pw_reload", offsetof(struct ofm_shm, pw_reload), 28260);
-	check("pw_linked", offsetof(struct ofm_shm, pw_linked), 28272);
-	check("segment size", sizeof(struct ofm_shm), 28276);
+	check("out_gain", offsetof(struct ofm_shm, out_gain), 70752);
+	check("peak_src", offsetof(struct ofm_shm, peak_src), 71128);
+	check("peak_out", offsetof(struct ofm_shm, peak_out), 71880);
+	check("dev_config", offsetof(struct ofm_shm, dev_config), 72256);
+	check("dev_cmd", offsetof(struct ofm_shm, dev_cmd), 72260);
+	check("rms_src", offsetof(struct ofm_shm, rms_src), 88644);
+	check("rms_out", offsetof(struct ofm_shm, rms_out), 89396);
+	check("over_src", offsetof(struct ofm_shm, over_src), 89772);
+	check("over_out", offsetof(struct ofm_shm, over_out), 90524);
+	check("pw_reload", offsetof(struct ofm_shm, pw_reload), 90900);
+	check("pw_linked", offsetof(struct ofm_shm, pw_linked), 90912);
+	check("segment size", sizeof(struct ofm_shm), 90916);
 
 	first.be = second.be = &fake_backend;
 	check("first engine", shm_setup(&first), 0);
@@ -424,10 +424,15 @@ static void check_meter_rates(void)
 	} want[] = {
 		{ &ofm_backend_digiface, 10000, 1000000 },
 		{ &ofm_backend_ff802, 30000, 1000000 },
+		{ &ofm_backend_ufxfw, 30000, 1000000 },
 		{ &ofm_backend_ff800, 30000, 1000000 },
 		{ &ofm_backend_ff400, 30000, 1000000 },
 		{ &ofm_backend_ff802usb, 30000, 100000 },
 		{ &ofm_backend_ucx2, 30000, 100000 },
+		{ &ofm_backend_ufx, 30000, 100000 },
+		{ &ofm_backend_ufx2, 30000, 100000 },
+		{ &ofm_backend_ufx3, 30000, 100000 },
+		{ &ofm_backend_ufxplus, 30000, 100000 },
 		{ &ofm_backend_raydat, 20000, 1000000 },
 		{ &ofm_backend_aio, 20000, 1000000 },
 		{ &ofm_backend_aiopro, 20000, 1000000 },

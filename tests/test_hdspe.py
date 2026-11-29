@@ -186,7 +186,8 @@ def m_default_mix():
 class ChannelTest(unittest.TestCase):
     def test_counts(self):
         self.assertEqual([RAYDAT.n_channels(mode) for mode in (1, 2, 4)], [36, 20, 12])
-        for kind, limit in (("in", m.N_IN), ("play", m.N_PLAY), ("out", m.N_OUT)):
+        for kind in ("in", "play", "out"):
+            limit = RAYDAT.n_channels(1)
             self.assertEqual(len(RAYDAT.channels(kind, 1)), limit)
 
     def test_labels(self):

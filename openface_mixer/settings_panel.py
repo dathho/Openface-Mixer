@@ -871,7 +871,8 @@ class SettingsPanel(QWidget):
 
         opts = Section("OPTIONS")
         ol = QGridLayout(opts)
-        rows = proto.OPTION_ROWS
+        rows = (getattr(proto, "FIREWIRE_OPTION_ROWS", proto.OPTION_ROWS)
+                if self.dev.bus == "FireWire" else proto.OPTION_ROWS)
         for r, (label, key, items) in enumerate(rows):
             combo = QComboBox()
             for text, value in items:

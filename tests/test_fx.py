@@ -158,7 +158,7 @@ class MuteSoloTest(unittest.TestCase):
 
     def setUp(self):
         self.st = state()
-        self.st["stereo"]["play"] = [False] * 18
+        self.st["stereo"]["play"] = [False] * (m.N_PLAY // 2)
         f = self.st["hw"]["fx"]
         f["send"]["in"][0] = f["send"]["in"][2] = -12.0
         f["send"]["play"][5] = 0.0

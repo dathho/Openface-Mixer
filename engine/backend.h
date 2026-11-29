@@ -73,8 +73,13 @@ static inline bool ofm_card_match(const char *name, const char *prefix)
 
 extern const struct ofm_backend ofm_backend_digiface;
 extern const struct ofm_backend ofm_backend_ff802;
+extern const struct ofm_backend ofm_backend_ufxfw;
 extern const struct ofm_backend ofm_backend_ff802usb;
 extern const struct ofm_backend ofm_backend_ucx2;
+extern const struct ofm_backend ofm_backend_ufx;
+extern const struct ofm_backend ofm_backend_ufx2;
+extern const struct ofm_backend ofm_backend_ufx3;
+extern const struct ofm_backend ofm_backend_ufxplus;
 extern const struct ofm_backend ofm_backend_ff800;
 extern const struct ofm_backend ofm_backend_ff400;
 extern const struct ofm_backend ofm_backend_raydat;

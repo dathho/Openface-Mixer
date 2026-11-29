@@ -38,19 +38,19 @@ def damaged_mixes():
                    {"out:1": 1.5}, {"in:0": True}, {7: 1}):
         yield f"groups are {groups!r}", mix(lambda mx: mx.update(groups=groups))
     kept = {"sends": [[[None, 0.0]] * m.N_PAIRS] * 2, "mute": [False, True], "group": 0}
-    for unlinked in ({"in:1": kept}, {"out:0": kept}, {"in:36": kept}, {"bogus": kept}, {7: kept},
+    for unlinked in ({"in:1": kept}, {"out:0": kept}, {f"in:{m.N_IN}": kept}, {"bogus": kept}, {7: kept},
                      {"in:0": 5}, {"in:0": {}}, {"in:0": dict(kept, group=9)},
                      {"in:0": dict(kept, group="x")}, {"in:0": dict(kept, mute="x")},
                      {"in:0": dict(kept, mute=[1, 0])}, {"in:0": dict(kept, sends="x")},
                      {"in:0": dict(kept, sends=["x"])}, {"in:0": dict(kept, sends=[[["x", 0]]])},
                      {"in:0": {k: v for k, v in kept.items() if k != "sends"}}):
         yield f"unlinked is {unlinked!r:.60}", mix(lambda mx: mx.update(unlinked=unlinked))
-    for mirror in ({"out:0": 0}, {"out:0": 1, "out:1": 2}, {"in:0": 1}, {"out:0": 18},
-                   {"out:18": 0}, {"out:0": "1"}, {"out:0": True}, {"out:0": None}, {7: 1}):
+    for mirror in ({"out:0": 0}, {"out:0": 1, "out:1": 2}, {"in:0": 1}, {"out:0": m.N_PAIRS},
+                   {f"out:{m.N_PAIRS}": 0}, {"out:0": "1"}, {"out:0": True}, {"out:0": None}, {7: 1}):
         yield f"mirror is {mirror!r}", mix(lambda mx: mx.update(mirror=mirror))
     for group in ("x", None, {"on": True}, {"sends": []}, {"on": "x", "sends": []},
                   {"on": False, "sends": "x"}, {"on": False, "sends": [["in:0"]]},
-                  {"on": False, "sends": [["out:0", 1]]}, {"on": False, "sends": [["in:0", 18]]},
+                  {"on": False, "sends": [["out:0", 1]]}, {"on": False, "sends": [["in:0", m.N_PAIRS]]},
                   {"on": False, "sends": [["in:99", 0]]}, {"on": False, "sends": [["in:0", True]]},
                   {"on": False, "sends": ["in:0"]}):
         yield f"a mute group is {group!r}", mix(lambda mx: mx["mute_groups"].__setitem__(2, group))
@@ -494,9 +494,9 @@ class CheckedMixTest(unittest.TestCase):
                 self.assertEqual(st, before)
 
     def test_strip_keys(self):
-        for key in ("in:0", "in:35", "play:35", "out:17"):
+        for key in ("in:0", "in:93", "play:93", "out:46"):
             self.assertTrue(m.valid_key(key), key)
-        for key in ("in:36", "out:18", "in:-1", "in:", "in", "bus:1", "in:1:2", "in:x", "in: 1",
+        for key in (f"in:{m.N_IN}", f"out:{m.N_PAIRS}", "in:-1", "in:", "in", "bus:1", "in:1:2", "in:x", "in: 1",
                     7, None, ["in:0"]):
             self.assertFalse(m.valid_key(key), key)
 

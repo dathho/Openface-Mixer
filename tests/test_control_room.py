@@ -205,10 +205,11 @@ class LoadTest(unittest.TestCase):
 
     def test_wrong_values_go_back_to_their_defaults(self):
         base = cr.default_control_room(8)
-        bad = {"main": (99, -1, "x", 1.5, True, None),
-               "phones": (18, "x", [18], [1, "x"], [0, 1, 2, 3, 4], 1.5, None, True),
+        bad = {"main": (m.N_PAIRS, -1, "x", 1.5, True, None),
+               "phones": (m.N_PAIRS, "x", [m.N_PAIRS], [1, "x"], [0, 1, 2, 3, 4], 1.5, None, True),
                "recall_db": (6.5, -81, "x", None, float("nan"), True),
-               "main_b": (99, -2, "x"), "talkback_src": (36, -4, "a"), "ext_src": (35, -1, "a"),
+               "main_b": (m.N_PAIRS, -2, "x"), "talkback_src": (m.N_IN, -4, "a"),
+               "ext_src": (m.N_IN - 1, -1, "a"),
                "talkback_dests": (5, "x", [99], [0, "x"], None),
                "dim_db": (20.0, "x", None, float("nan")), "talkback_dim_db": (6, "x"),
                "encoder": (5, "aux", None), "dim": (1, "x"), "mono": (None,),

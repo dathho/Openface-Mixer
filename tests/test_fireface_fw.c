@@ -1,4 +1,4 @@
-/* Unit test for the Fireface 802, 800 and 400 encoding and meter decoding, and for what the
+/* Unit test for the Fireface 802, UFX, 800 and 400 encoding and meter decoding, and for what the
  * backends send: a fake bus records the transactions (no device needed). */
 #include <errno.h>
 #include <math.h>
@@ -260,6 +260,32 @@ static void check_bus_reset(void)
 					"short answer"), 0);
 }
 
+static void check_ufx_fw(void)
+{
+	static struct ofm_shm s;
+	const struct ofm_backend *be = &ofm_backend_ufxfw;
+
+	bus_generation = 1;
+	fake_ms = 0;
+	memset(&s, 0, sizeof(s));
+	void *h = open_fake(be);
+	check("UFX FireWire backend key", strcmp(be->key, "ufxfw"), 0);
+	check("UFX FireWire node name",
+	      strcmp(be->out_node(h), "alsa_output.firewire-0x000a350000000003"), 0);
+	check("UFX FireWire status", be->status(h, &s, &(bool){ false }), 0);
+	check("UFX FireWire rate", s.rate, 32000);
+
+	n_rec = 0;
+	s.gain[0][OFM_N_IN + 1] = 1.0f;
+	s.out_gain[0] = 1.0f;
+	check("UFX FireWire sync", be->sync(h, &s, true), 0);
+	check("UFX FireWire full mix", n_rec, 30 * 62 + 30);
+	check("UFX FireWire playback route",
+	      rec[33].value, ff802_parity(ff802_mixer_cmd(0, 33, 0x9000)));
+	check("UFX FireWire route count", be->routes(h), 1);
+	be->destroy(h);
+}
+
 /* The 802's full send: every crosspoint and volume (30 x 62 + 30) and each setting command. */
 static void check_802_sync(void)
 {
@@ -436,6 +462,7 @@ int main(void)
 	check_meters();
 	check_former();
 	check_bus_reset();
+	check_ufx_fw();
 	check_802_sync();
 	check_802_order();
 	check_former_sync();

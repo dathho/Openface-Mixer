@@ -1,8 +1,8 @@
 /*
- * RME Fireface 802 and Fireface UCX II over USB, in Class Compliant mode.
+ * RME Fireface 802, UCX II, UFX, UFX II, UFX III and UFX+ over USB, in Class Compliant mode.
  *
  * Over USB, Linux runs these only in Class Compliant (CC) mode, where their TotalMix FX DSP
- * listens to the second of their two USB MIDI ports, as RME's TotalMix FX for iPad uses it.
+ * listens on a model-specific USB MIDI control port, as RME's TotalMix FX for iPad uses it.
  * The commands are SysEx packets (protocol documented by oscmix, github.com/michaelforney/oscmix,
  * wiki pages "Protocol" (the UCX II, oscmix's own device) and "Devices/Fireface-802"):
  *
@@ -22,11 +22,16 @@
  * So the engine sends the same words as over FireWire, wrapped in SysEx, plus the clock and
  * option registers 0x3d20-0x3d46, which the GUI puts in dev_cmd[] (fireface802.usb_commands()).
  *
+ * The UFX's mixer registers are the 802's (0x4000 + 0x40 * output + source, playback from
+ * source 0x20, same gain encoding. Its channel settings use a 0x100 stride and it retains the
+ * 802-style clock and option registers.
+ *
  * The UCX II's mixer registers are the 802's (0x4000 + 0x40 * output + source, playback from
  * source 0x20, same gain encoding). Its channel settings are register (channel << 6) | setting,
  * channels 0-19 the inputs and 20-39 the outputs (output volume at 0x0500 + 0x40 * output, in
- * 0.1 dB like the 802's), and its clock and options sit at 0x3064-0x307b. The GUI's commands
- * for it come from openface_mixer/ucx2.py.
+ * 0.1 dB like the 802's), and its clock and options sit at 0x3064-0x307b. The UFX II uses the
+ * signed dB/10 mixer encoding with bases 0x4000 and 0x4780. GUI commands come from the
+ * corresponding device modules.
  *
  * The MIDI port is reached through the ALSA sequencer (/dev/snd/seq), which shares it with
  * PipeWire's MIDI bridge. The sequencer drops events that don't fit in the port's output buffer
@@ -37,6 +42,7 @@
 #define OPENFACE_MIXER_FIREFACE_USB_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "shm_layout.h"
@@ -51,16 +57,23 @@ struct ffusb_model {
 	const char *card;      /* start of the ALSA card and sequencer client name */
 	int n_in, n_out;       /* physical inputs and outputs (playback = outputs) */
 	int n_src_in;          /* mixer sources before playback (the 802's include its FX return) */
+	int control_port;      /* zero-based eligible port, or -1 for the last UFX+ port */
 	uint16_t vol_reg;      /* output 1's volume register */
 	uint16_t vol_step;     /* register step to the next output */
 	uint16_t clock_reg, rate_reg;   /* clock source; sample rate (oscmix's enum on both) */
 	uint32_t dump;         /* register write asking for every register */
+	uint16_t mixer_in_base, mixer_play_base, mixer_stride;
+	bool mixer_v2;         /* UFX II/III/+: signed dB/10 plus channel and parameter flags */
+	bool mixer_ufxplus;    /* UFX+: volume parameter uses bit 14 clear */
 };
-extern const struct ffusb_model ff802usb_model, ucx2usb_model;
+extern const struct ffusb_model ff802usb_model, ucx2usb_model, ufxusb_model, ufx2usb_model,
+	ufx3usb_model, ufxplususb_model;
 
 /* Exposed for tests. */
+int ffusb_select_control_port(int control_port, const unsigned int *caps, int n);
 uint32_t ffusb_vol_cmd(const struct ffusb_model *m, int out, int16_t vol);
 uint16_t ff802usb_encode_gain(float lin);
+uint32_t ffusb_mix_cmd(const struct ffusb_model *m, int out, int source, float lin);
 /* Writes the SysEx for one register write (FF802USB_MSG_LEN bytes). word: (reg << 16) | value,
  * parity is added here. */
 void ff802usb_reg_msg(uint32_t word, uint8_t msg[FF802USB_MSG_LEN]);

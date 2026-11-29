@@ -25,7 +25,7 @@ from . import fireface400 as ff400
 from . import fireface800 as ff800
 from . import fireface802 as ff
 from . import fx
-from . import ucx2
+from . import ucx2, ufx, ufx2, ufx3, ufxplus
 from .fx_panels import LevelKnob
 from .theme import key_label, px
 
@@ -52,8 +52,12 @@ class ChannelSettings(QFrame):
         grid.setVerticalSpacing(px(5))
         lay.addLayout(grid)
         if kind != "play":
-            {ff800: self._build_ff800, ff400: self._build_ff400, ucx2: self._build_ucx2}.get(
-                dev.proto, self._build_ff802)(grid)
+            {ff800: self._build_ff800, ff400: self._build_ff400, ucx2: self._build_ucx2,
+             ufx: lambda g: self._build_ufx(g, ufx),
+             ufx2: lambda g: self._build_ufx(g, ufx2),
+             ufx3: lambda g: self._build_ufx(g, ufx3),
+             ufxplus: lambda g: self._build_ufx(g, ufxplus)}.get(
+                 dev.proto, self._build_ff802)(grid)
         if dev.fx is not None:
             self._build_fx(lay, dev.fx)
 
@@ -101,7 +105,7 @@ class ChannelSettings(QFrame):
         grid.addWidget(combo, row, 1)
         return row + 1
 
-    def _gain(self, grid, row, values, indices, maximum, step=0.5, scale=1):
+    def _gain(self, grid, row, values, indices, maximum, step=0.5, scale=1, normalize=None):
         """A gain spin box in dB for values stored in units of 1/scale dB."""
         grid.addWidget(key_label("Gain"), row, 0)
         gain = QDoubleSpinBox()
@@ -110,8 +114,13 @@ class ChannelSettings(QFrame):
         gain.setDecimals(1 if step < 1 else 0)
         gain.setSuffix(" dB")
         gain.setValue(values[indices[0]] / scale)
-        gain.valueChanged.connect(
-            lambda v: self._set(values, indices, round(v * scale) if scale != 1 else round(v, 1)))
+        def set_gain(v):
+            v = normalize(v) if normalize else v
+            gain.blockSignals(True)
+            gain.setValue(v)
+            gain.blockSignals(False)
+            self._set(values, indices, round(v * scale) if scale != 1 else round(v, 1))
+        gain.valueChanged.connect(set_gain)
         grid.addWidget(gain, row, 1)
         return row + 1
 
@@ -223,6 +232,52 @@ class ChannelSettings(QFrame):
             if analog:
                 items = ucx2.OUT_LEVELS if analog[0] < ucx2.N_LINE_OUT else ucx2.PHONES_LEVELS
                 row = self._combo(grid, row, "Level", items, part["level"], analog)
+
+    def _build_ufx(self, grid, proto):
+        channels = self.channels
+        part = self.s["in" if self.kind == "in" else "out"]
+        row = self._phase(grid, part)
+        if self.kind == "in":
+            line = [c for c in channels if c < proto.N_LINE_IN]
+            mic = [proto.MIC_INPUTS.index(c) for c in channels if c in proto.MIC_INPUTS]
+            analog = [c for c in channels if c < proto.N_ANALOG_IN]
+            if line:
+                row = self._combo(grid, row, "Level", proto.IN_LEVELS, part["level"], line)
+            if proto is ufx and mic:
+                row = self._gain(grid, row, part["gain"], mic, proto.MIC_GAIN_MAX_DB)
+            elif proto is not ufx and analog:
+                maximum = proto.MIC_GAIN_MAX_DB if mic else proto.LINE_GAIN_MAX_DB
+                normalize = (lambda v: proto.mic_gain(v, any(part["hiz"][m] for m in mic))) \
+                    if proto is ufxplus and mic else None
+                row = self._gain(grid, row, part["gain"], analog, maximum, normalize=normalize)
+            if mic:
+                row = self._check(grid, row, "48V phantom power", part["p48"], mic)
+                if proto is ufxplus:
+                    box = QCheckBox("Hi-Z (instrument)")
+                    box.setChecked(any(part["hiz"][m] for m in mic))
+                    gain = grid.itemAtPosition(row - 2, 1).widget()
+
+                    def set_hiz(on):
+                        for n in mic:
+                            part["hiz"][n] = on
+                        for c in analog:
+                            part["gain"][c] = proto.mic_gain(part["gain"][c], on)
+                        gain.blockSignals(True)
+                        gain.setValue(part["gain"][analog[0]])
+                        gain.blockSignals(False)
+                        self.changed.emit()
+                    box.toggled.connect(set_hiz)
+                    grid.addWidget(box, row, 0, 1, 2)
+                    row += 1
+                else:
+                    row = self._check(grid, row, "Hi-Z (instrument)", part["hiz"], mic)
+                self._check(grid, row, "Autoset", part["autoset"], mic)
+        else:
+            for c in (c for c in channels if c < proto.N_LINE_OUT + 4):
+                levels = (proto.OUT_LEVELS_XLR if c < 2 else
+                          proto.OUT_LEVELS if c < proto.N_LINE_OUT else proto.PHONES_LEVELS)
+                row = self._combo(grid, row, f"{proto.chan_label('out', c)} level",
+                                  levels, part["level"], [c])
 
     def _set_key(self, key, v):
         self.s[key] = v

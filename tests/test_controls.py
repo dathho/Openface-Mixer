@@ -234,7 +234,7 @@ class TypeLevelTest(WindowCase):
         self.assertEqual([sends[c][self.w.st["selected"]][0] for c in s.channels], [-9.0, -9.0])
 
     def test_output_fader(self):
-        s = self.w.row_out.strips[0]
+        s = next(s for s in self.w.control_strips if s.name == "Main Out")
         self.open_editor(s)
         self.type_into(s, "-15")
         self.assertEqual(self.w.st["out"][s.pair]["gain"], -15.0)

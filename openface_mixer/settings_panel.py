@@ -17,7 +17,7 @@ from .hardware import (
     FORCE_QUANTUM, FORCE_RATE, PW_QUANTA, PW_RATES, Hardware, pw_clock, set_card_profile,
     set_pw_clock,
 )
-from .model import N_SLOTS, speed_mode
+from .model import CONTROL_ROOM_VIEW, N_SLOTS, speed_mode
 from .theme import SANS, Section, caption_html, font, key_label, px
 
 # Every keyboard shortcut, by where it works: (where, ((keys, what they do), ...)). The list at
@@ -337,6 +337,7 @@ class SettingsPanel(QWidget):
     notice = Signal(str)             # a short message for the window to show
     card_chosen = Signal()           # another card of the model (HDSPe): the engine restarts
     shown_changed = Signal()         # a SHOW option changed st["hidden"]
+    control_mixer_shown_changed = Signal()
     names_changed = Signal(bool)     # custom channel names on / off (st["custom_names"])
     meters_changed = Signal()        # a meter option changed (meter_prefs, saved in ui.json)
     layout_stored = Signal(int)      # store the channel layout shown in this slot
@@ -453,15 +454,19 @@ class SettingsPanel(QWidget):
                                   "standard channel names.")
         self.names_box.toggled.connect(self.names_changed.emit)
         dl.addWidget(self.names_box, 1, 0, 1, 2)
-        # SHOW: hide whole channel groups (an unused ADAT port, ...) from the mixer and matrix
+        # SHOW: hide channel groups or the Control Room mixer section
         dl.addWidget(key_label("Show"), 2, 0, 1, 2)
         show = QGridLayout()
         show.setHorizontalSpacing(px(8))
         show.setVerticalSpacing(px(3))
         self.show_boxes = {}
-        for i, g in enumerate(self.dev.channel_groups()):
-            cb = self.show_boxes[g] = QCheckBox(group_title(g))
+        groups = [(g, group_title(g)) for g in self.dev.channel_groups()]
+        groups.append((CONTROL_ROOM_VIEW, "Ctl Rm"))
+        for i, (g, label) in enumerate(groups):
+            cb = self.show_boxes[g] = QCheckBox(label)
             cb.setChecked(g not in self.st["hidden"])
+            if g == CONTROL_ROOM_VIEW:
+                cb.setToolTip("Show the Control Room mixer section in Hardware Outputs")
             cb.toggled.connect(lambda on, grp=g: self._show_toggled(grp, on))
             show.addWidget(cb, i // 3, i % 3)
         dl.addLayout(show, 3, 0, 1, 2)
@@ -576,7 +581,10 @@ class SettingsPanel(QWidget):
     def _show_toggled(self, group, on):
         hidden = [g for g in self.st["hidden"] if g != group]
         self.st["hidden"] = hidden if on else hidden + [group]
-        self.shown_changed.emit()
+        if group == CONTROL_ROOM_VIEW:
+            self.control_mixer_shown_changed.emit()
+        else:
+            self.shown_changed.emit()
 
     def _scale_index(self, scale):
         for i in range(self.scale_combo.count()):

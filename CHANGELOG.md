@@ -20,6 +20,7 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 - Click a row's title (Hardware inputs, Playback, Hardware outputs) to fold that row to names and meters, so the other rows get longer faders. Click again to unfold. A folded row still shows what is soloed, muted or clipped, and which rows are folded is remembered per device.
 - A *Keyboard shortcuts* list at the bottom of the settings, and the same list in the README.
 - Control room: set the Dim amount and the Talkback dim amount, send talkback to further outputs with *Talkback to*, and set Main Out to a stored listening level with *Recall*.
+- Control Room faders for Main Out, Speaker B and Phones mirror their assigned output level and mute. Choose **None** for an unassigned output or hide the Control Room section with **Display → Show → Ctl Rm**.
 - Control room: up to four Phones outputs. With two or more, the ARC USB's two Phones keys select the first and the second.
 - Meters show the RMS level as a bright bar inside a dimmer peak bar, as TotalMix does, on interfaces that report it (Digiface, 802 over USB, UCX II, and HDSPe inputs and playback). Untick *Show RMS level* in Display for peak only.
 - Display: *Peak hold* sets how long the peak line stays (0.5 to 9.9 seconds), and on HDSPe cards *Clip after* sets how many full-scale samples in a row light the clip light. Both are kept for this computer.

@@ -136,7 +136,8 @@ class FoldTest(WindowCase):
 
     def test_the_title_folds_and_unfolds(self):
         play, out = self.w.row_play, self.w.row_out
-        strip, other = play.strips[0], out.strips[0]
+        strip = play.strips[0]
+        other = next(s for s in out.strips if not s.isHidden())
         before = other.fader.height()
         shown = [w for w in strip.findChildren(QWidget) if w.isVisible()]
         self.click(play.fold_btn)

@@ -47,6 +47,7 @@ MIX_KEYS = ("stereo", "mute", "sends", "out", "groups", "unlinked", "mirror", "m
 # Keys of the state that make up a channel layout (what layout presets store): what is shown,
 # never what is heard.
 LAYOUT_KEYS = ("hidden", "hidden_strips", "folded", "custom_names")
+CONTROL_ROOM_VIEW = "control_room"
 
 
 # ------------------------------------------------------------------ dB helpers
@@ -157,7 +158,7 @@ def default_state(selected=N_PAIRS - 1):
         "colors": {},                     # strip key -> "#rrggbb" (TotalMix's channel colours)
         "icons": {},                      # strip key -> icon name (theme.CHANNEL_ICONS)
         "custom_names": True,             # show custom names (else the standard ones)
-        "hidden": [],                     # channel groups not shown ("AD3", "AES", see devices)
+        "hidden": [],                     # hidden channel groups and Control Room section
         "hidden_strips": [],              # single strips hidden with right-click > Hide channel
         "folded": [],                     # rows folded to names and meters: "in", "play", "out"
         "layouts": [None] * N_SLOTS,      # layout presets: None or {"name", LAYOUT_KEYS...}

@@ -231,8 +231,11 @@ def fold_rows(app, w, check):
         pump(app)
         w.update_meters()
         for row in folding:
+            strips = [s for s in row.strips if not s.isHidden()]
+            if row is w.row_out and not w.control_mixer.isHidden():
+                strips += w.control_strips
             check(row.folded and row.scroll.height() < row.strips[0].width_px * 2
-                  and all(s.meter.isVisible() and not s.fader.isVisible() for s in row.strips),
+                  and all(s.meter.isVisible() and not s.fader.isVisible() for s in strips),
                   f"{row.title} did not fold at {w.rate} Hz")
         for row in folding:
             row.fold_btn.click()

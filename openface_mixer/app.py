@@ -1458,7 +1458,7 @@ class MainWindow(QMainWindow):
         """Cue ends when its output becomes Main Out or goes out of sight."""
         main = control_room.control_room(self.st)["main"]
         if (main == control_room.NO_PAIR or self.cue == main
-                or self.cue not in self.out_pairs(all_pairs=True)):
+                or self.cue not in self.out_pairs()):
             self.cue = None
         for s in [*self.row_out.strips, *self.control_strips]:
             pair = s.output_pair if hasattr(s, "output_pair") else s.pair

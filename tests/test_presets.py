@@ -172,7 +172,7 @@ class MixFileTest(unittest.TestCase):
         self.path.write_text(json.dumps(self.file(mix=mix)))
         _name, loaded = import_mix(self.path)
         self.assertEqual(len(loaded["out"]), m.N_PAIRS)
-        self.assertEqual(loaded["sends"]["in"][31][16:], [[-3.0, 0.0], [None, 0.0]])
+        self.assertEqual(loaded["sends"]["in"][31][16:18], [[-3.0, 0.0], [None, 0.0]])
         self.assertEqual(loaded["sends"]["in"][35], [[None, 0.0]] * m.N_PAIRS)
 
     def test_export_to_a_place_that_cannot_be_written_is_an_os_error(self):

@@ -6,7 +6,7 @@
  * snd-firewire-ctl-services does (protocols in docs/HARDWARE.md, openface_mixer/fireface802.py
  * and openface_mixer/fireface800.py).
  *
- * Fireface 802 ("latter" protocol family):
+ * Fireface 802 and UFX ("latter" protocol family; the same mixer and status protocol):
  *
  *   0xffff'0000'0014  write quadlet   configuration (clock source, optical/AES options, MIDI)
  *   0xffff'0000'001c  write quadlet   DSP command, little-endian, odd parity in bit 31:
@@ -22,6 +22,9 @@
  * memory sources OFM_N_IN and up, see ff802_shm_source). Gains: 0 = off, else
  * 0x8000 | (linear * 0x1000), so 0x9000 = unity and 0xa000 = +6 dB (the Digiface's encoding for gains >= 0.5).
  * Output volume: value = dB * 10, -650..60.
+ *
+ * Fireface UFX uses the latter protocol with 30 inputs, 30 stream inputs, 30 outputs, and the
+ * same two FX returns as the 802.
  *
  * Fireface 800 and 400 ("former" protocol family; all registers little-endian, written as
  * blocks; addresses for the 800, then the 400):

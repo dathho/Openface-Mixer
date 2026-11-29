@@ -2,9 +2,9 @@
 
 Concepts
 --------
-* Sources are mono channels: up to 36 hardware inputs ("in") and 36 playback channels from the
-  computer ("play"), the RayDAT's counts. Each device (devices.py) uses a subset.
-* Outputs are handled in stereo pairs (up to 18; on the Digiface pair 16 is the headphones).
+* Sources are mono channels: up to 94 hardware inputs ("in") and 94 playback channels from the
+  computer ("play"), the Fireface UFX III's counts. Each device (devices.py) uses a subset.
+* Outputs are handled in stereo pairs (up to 47).
 * A *send* is the level (dB, or None for -inf) and pan (-1..1) of one source channel into one
   output pair. The GUI's faders show the sends into the currently selected output pair, which
   is TotalMix's "submix" workflow.
@@ -30,7 +30,7 @@ import math
 import sys
 from array import array
 
-N_IN, N_PLAY, N_OUT = 36, 36, 36
+N_IN, N_PLAY, N_OUT = 94, 94, 94
 N_SRC = N_IN + N_PLAY
 N_PAIRS = N_OUT // 2
 N_GROUPS = 4

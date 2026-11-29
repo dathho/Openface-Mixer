@@ -20,7 +20,7 @@ from .model import (
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / APP_ID
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / APP_ID
 
-MATRIX_MAGIC = 0x344D464F                   # "OFM4", see engine/matrix_file.c
+MATRIX_MAGIC = 0x354D464F                   # "OFM5", see engine/matrix_file.c
 DEVICE_MAGIC = 0x3244464F                   # "OFD2": device settings block after the gains
 N_DEV_CMD = 4096                            # OFM_N_DEV_CMD in engine/shm_layout.h
 DEVICE_FILE = CONFIG_DIR / "device"         # key of the device the GUI opened last

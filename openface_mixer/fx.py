@@ -272,6 +272,47 @@ def default_unit(m, section):
     return unit
 
 
+def default_global_units(m):
+    return {section[0]: default_unit(m, section) for section in (REVERB, ECHO)} | {
+        "controlled": {"reverb": False, "echo": False}}
+
+
+def valid_unit(part, m, section):
+    if not isinstance(part, dict) or not isinstance(part.get("on"), bool):
+        return False
+    for key, _scale, lo, hi, _default in m.params(section):
+        value = part.get(key)
+        if (not is_num(value) or not lo <= value <= hi or
+                (isinstance(lo, int) and value != round(value))):
+            return False
+    return True
+
+
+def checked_global_units(cur, m):
+    result = default_global_units(m)
+    if not isinstance(cur, dict):
+        return result
+    flags = cur.get("controlled")
+    if isinstance(flags, dict):
+        result["controlled"] = {name: flags.get(name) is True for name in ("reverb", "echo")}
+    for section in (REVERB, ECHO):
+        name = section[0]
+        if not valid_unit(cur.get(name), m, section):
+            result["controlled"][name] = False
+        result[name] = _hold(_fill(cur.get(name), result[name]), m.params(section))
+    return result
+
+
+def global_unit_commands(units, m):
+    words = []
+    for section in (REVERB, ECHO):
+        if units["controlled"][section[0]]:
+            words.extend(_unit_words(m, section, units[section[0]]))
+        else:
+            words.extend([0] * (len(section[1]) + 1))
+    return words
+
+
 def default_settings(m):
     fx = {
         "in": [default_channel(m) for _ in range(m.n_in)],
@@ -359,6 +400,33 @@ def level_raw(db):
     if db is None or db <= FX_MIN_DB:
         return FX_OFF_RAW
     return round(min(0.0, db) * 10)
+
+
+def checked_input_sends(values, count):
+    """Uncontrolled input sends are None; controlled sends hold -65..0 dB."""
+    if not isinstance(values, list) or len(values) != count:
+        return [None] * count
+    return [max(FX_MIN_DB, min(0.0, v)) if is_num(v) else None for v in values]
+
+
+def input_send_commands(values, reg, st=None):
+    """Keep unknown sends untouched; controlled sends follow mute and solo."""
+    soloing = bool(st) and any_solo(st)
+    words = []
+    for c, value in enumerate(values):
+        if value is None:
+            words.append(0)
+            continue
+        if st and (st["mute"]["in"][c] or (soloing and not st["solo"]["in"][c])):
+            value = None
+        words.append(reg(c, 0x01, level_raw(value)))
+    return words
+
+
+def output_return_commands(values, reg, offset):
+    """Keep unknown FX returns untouched."""
+    return [0 if value is None else reg(offset + c, 0x03, level_raw(value))
+            for c, value in enumerate(values)]
 
 
 def mixer_gain(db, usb):

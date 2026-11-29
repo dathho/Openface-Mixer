@@ -1,10 +1,11 @@
 # Architecture
 
 Openface Mixer is two programs that share one block of memory. All mixing happens in the
-interface's own DSP; the computer only tells it what to do. The Digiface USB, the Fireface 802,
-UCX II, 800 and 400 and the HDSPe RayDAT, AIO, AIO Pro and AES use the same mix model and GUI; what differs is described by a device (`openface_mixer/devices.py`)
-in the GUI and a backend (`engine/backend.h`) in the engine. Each device has its own engine
-process, shared memory and config files, so several can run at once.
+interface's own DSP; the computer only tells it what to do. The Digiface USB, Fireface 802,
+UCX II, UFX, UFX II, UFX III, UFX+, 800 and 400, and HDSPe RayDAT, AIO, AIO Pro and AES use the same
+mix model and GUI; what differs is described by a device (`openface_mixer/devices.py`) in the
+GUI and a backend (`engine/backend.h`) in the engine. Each device has its own engine process,
+shared memory and config files, so several can run at once.
 
 ```
  Python GUI (openface_mixer/) ──amixer──▶ ALSA controls (clock, formats)
@@ -21,14 +22,15 @@ process, shared memory and config files, so several can run at once.
 
 ## Engine (`engine/openface-mixer-engine.c`)
 
-`--device KEY` (`digiface`, the default, `ff802`, `ff802usb`, `ucx2`, `ff800`, `ff400`, `raydat`,
-`aio`, `aiopro` or `aes`) picks the backend: `backend_digiface.c` on top of `digiface_usb.c`
-(libusb), the 802 or the 800/400 ("former" protocol, one backend with a model table) in
-`fireface_fw.c` (FireWire transactions through `/dev/fw*`), the 802 or UCX II over USB in
+`--device KEY` (`digiface`, the default; `ff802`, `ufxfw`, `ff802usb`, `ucx2`, `ufx`, `ufx2`,
+`ufx3`, `ufxplus`, `ff800`, `ff400`, `raydat`, `aio`, `aiopro` or `aes`) picks the backend:
+`backend_digiface.c` on top of `digiface_usb.c` (libusb), the 802 and UFX ("latter" protocol)
+or the 800/400 ("former" protocol, one backend with a model table) in `fireface_fw.c` (FireWire
+transactions through `/dev/fw*`), the 802, UCX II, UFX, UFX II, UFX III or UFX+ over USB in
 `fireface_usb.c` (SysEx through the ALSA sequencer, `/dev/snd/seq`; one backend with a model
 table), or `hdspe.c` for the HDSPe cards (snd-hdspm's or snd-hdspe's `Mixer` control and hwdep
-meters in `/dev/snd`; one backend, the cards differ only in name and channel count). The rest of
-the engine is the same for all of them.
+meters in `/dev/snd`; one backend, the cards differ only in name and channel count). The rest
+of the engine is the same for all of them.
 
 - A 20 ms main-loop timer (`hw_tick`) opens the device and sends only the changed crosspoints,
   output faders and (Firefaces) device settings (protocols in [HARDWARE.md](HARDWARE.md)). It retries every second while the device is missing or not
@@ -66,7 +68,7 @@ the engine is the same for all of them.
   `default.target`, so the hardware mixer comes up at login without PipeWire too; `install.sh` moves the links an older install made under
   `pipewire.service.wants`. At startup it loads the
   device's `matrix.bin` (gain matrix, output gains and device settings), which the GUI keeps up
-  to date; files from before the 36-channel layout are moved into place. A file it does not
+  to date; files from before the 94-channel layout are expanded into place. A file it does not
   recognise (another format, cut short, or with anything left over) is ignored as a whole
   (`matrix_file.c`): the engine logs that and starts with the default routing, playback n to
   output n, as on a fresh install. When it exits, the interface keeps mixing with the last mix.
@@ -89,20 +91,21 @@ the engine is the same for all of them.
 ## Shared memory (`engine/shm_layout.h`)
 
 One `struct ofm_shm` per user and device at `/dev/shm/openface-mixer-<uid>` (Digiface) or
-`/dev/shm/openface-mixer-<device>-<uid>`. It has room for 36 inputs, 36 playback channels and 36
-outputs, the RayDAT's counts; source k is input k below 36 and playback k − 36 above. The
+`/dev/shm/openface-mixer-<device>-<uid>`. It has room for 94 inputs, 94 playback channels and 94
+outputs, enough for the UFX III; source k is input k below 94 and playback k − 94 above. The
 Digiface uses inputs 0–31, playback 0–33 and outputs 0–33; the 802 inputs 0–31 (30/31 its FX
 returns), playback 0–29 and outputs 0–29; the 800 inputs, playback and outputs 0–27; the 400 and
-the AES 0–17 and 0–15; the UCX II 0–19; the AIO the card's own numbers up to 19.
+the AES 0–17 and 0–15; the UCX II 0–19; the UFX and UFX II 0–29; the UFX III 0–93; the AIO
+the card's own numbers up to 19.
 
 | Field | Writer | Meaning |
 | --- | --- | --- |
 | header (64 bytes) | engine | magic `OFMX`, version, heartbeat, sample rate, pid, desktop sinks and sources all linked |
 | `gui_heartbeat` (header) | GUI | counted up with every meter read; while it moves, the engine reads the device's meters at full rate |
 | `hw_state`, `hw_nodes`, `hw_levels` | engine | hardware mixer status, routes in use, meters live |
-| `gain[36][72]` | GUI | linear send gains, with pan, source mute and solo folded in |
-| `out_gain[36]` | GUI | output master per channel, 0 when muted |
-| `peak_src[72]`, `peak_out[36]` | engine raises, GUI zeroes | max-hold peak meters |
+| `gain[94][188]` | GUI | linear send gains, with pan, source mute and solo folded in |
+| `out_gain[94]` | GUI | output master per channel, 0 when muted |
+| `peak_src[188]`, `peak_out[94]` | engine raises, GUI zeroes | max-hold peak meters |
 | `rms_src`, `rms_out`, `over_src`, `over_out` (after `dev_cmd`) | engine raises, GUI zeroes | RMS levels where the device reports them (Digiface, USB Firefaces; HDSPe inputs and playback), and full-scale samples in a row where it counts them (HDSPe) |
 | `dev_status`, `dev_status2` (header) | engine | device status (802: sync status register; 800: its two status quadlets) |
 | `dev_config`, `dev_cmd[4096]` | GUI | 802 configuration register and setting commands (0 = unused); 800: `dev_cmd[0..2]` are the configuration quadlets, sent while `dev_config` is 1 |
@@ -121,7 +124,7 @@ app.MainWindow
  ├─ widgets.py      Strip = name tag + Knob + S/M/ST buttons + Fader + Meter + readouts
  │                  Row = a title that folds the row + its Strips + the effects panels open in it
  ├─ matrix_view.py  grid editor for the same sends
- ├─ fx.py / fx_panels.py  TotalMix FX effects (802, UCX II): model and commands / EQ, D, FX panels
+ ├─ fx.py / fx_panels.py  TotalMix FX effects (802, UFX, UCX II): model and commands / EQ, D, FX panels
  ├─ settings_panel  hardware.Hardware (amixer)  /  hardware.pw_digiface_card (pactl)
  │                  hardware.pw_clock, set_pw_clock (pw-metadata: PipeWire's rate and buffer)
  ├─ sinks.py        the desktop sinks and sources (no Qt) ──config.save_sinks()──▶ sinks.conf
@@ -176,7 +179,7 @@ app.MainWindow
   soloed: whenever the strips are rebuilt (a strip or channel group hidden, a recall, another
   sample rate), `MainWindow.solo_as_shown` switches solo off for every channel without one,
   so nothing out of sight can silence a submix.
-- `compute_matrix()` folds sends, pan, source mutes and solo into the 36×72 gain matrix;
+- `compute_matrix()` folds sends, pan, source mutes and solo into the 94×188 gain matrix;
   `compute_out_gains()` gives the output masters, which map to the DSP's own output faders.
 - **Fader groups** live in `state["groups"]` as `{strip_key: 1..4}`. Moving a grouped fader
   applies the same dB change to the other members (`model.group_follow`). −∞ counts as the

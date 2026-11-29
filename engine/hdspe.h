@@ -32,7 +32,7 @@
  * Mixer, meter and shared-memory channel numbers are the card's own (openface_mixer/hdspe.py
  * names them). There is no separate output fader: the output master is folded into every send
  * to that output, as TotalMix and hdspmixer do on these cards. The MADI cards are not included:
- * their 64 channels don't fit the 36-channel mix model.
+ * their 64-channel models are not implemented here.
  */
 #ifndef OPENFACE_MIXER_HDSPE_H
 #define OPENFACE_MIXER_HDSPE_H

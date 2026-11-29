@@ -36,8 +36,8 @@ class SharedMemoryTest(unittest.TestCase):
                           engine.OFF_PEAK_OUT, engine.OFF_DEV_CONFIG, engine.OFF_DEV_CMD,
                           engine.OFF_RMS_SRC, engine.OFF_RMS_OUT, engine.OFF_OVER_SRC,
                           engine.OFF_OVER_OUT, engine.OFF_PW, engine.SHM_SIZE),
-                         (64, 10432, 10576, 10864, 11008, 11012, 27396, 27684, 27828, 28116,
-                          28260, 28276))
+                         (64, 70752, 71128, 71880, 72256, 72260, 88644, 89396, 89772, 90524,
+                          90900, 90916))
         # the meter extras, in this order after the command slots
         self.assertEqual(re.findall(r"^\tfloat (\w+)\[", LAYOUT, re.M)[-4:],
                          ["rms_src", "rms_out", "over_src", "over_out"])
@@ -53,7 +53,7 @@ class SharedMemoryTest(unittest.TestCase):
         src, out, rms_src, rms_out, over_src, over_out = e.read_peaks()
         self.assertEqual((src[3], rms_src[3], rms_out[35], over_out[35]), (0.5, 0.25, 0.125, 3))
         self.assertEqual((len(src), len(out), len(rms_src), len(rms_out), len(over_src),
-                          len(over_out)), (72, 36, 72, 36, 72, 36))
+                          len(over_out)), (188, 94, 188, 94, 188, 94))
         self.assertEqual(e.header()[engine.HDR_GUI_HEARTBEAT], 1)
         src, _out, rms_src, rms_out, _over_src, over_out = e.read_peaks()
         self.assertEqual((src[3], rms_src[3], rms_out[35], over_out[35]), (0, 0, 0, 0))  # reset

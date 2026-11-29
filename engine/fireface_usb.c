@@ -1,6 +1,6 @@
 /*
- * RME Fireface 802 and UCX II over USB (Class Compliant mode) as engine backends: DSP mixer,
- * settings and meters as SysEx on the second USB MIDI port. See fireface_usb.h for the protocol.
+ * Fireface USB Class Compliant backends: DSP mixer, settings and meters via SysEx.
+ * See fireface_usb.h for the protocol.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -23,7 +23,6 @@
 #include "fireface_usb.h"
 
 #define SEQ_DEVICE      "/dev/snd/seq"
-#define CONTROL_PORT    1          /* the second MIDI port takes the DSP commands */
 #define UNSENT          0xffffffffu
 #define DEFAULT_BUDGET  384        /* bytes per tick when the MIDI buffer can't be read */
 #define BUDGET_MARGIN   128        /* left free for other writers (PipeWire's MIDI bridge) */
@@ -41,13 +40,39 @@ static const uint8_t SYSEX_HEAD[] = { 0xf0, 0x00, 0x20, 0x0d, 0x10 };
 
 const struct ffusb_model ff802usb_model = {
 	.card = "Fireface 802 (", .n_in = FF802_N_IN, .n_out = FF802_N_OUT,
-	.n_src_in = FF802_PLAY_SRC, .vol_reg = 0x1e00, .vol_step = 0x100,
+	.n_src_in = FF802_PLAY_SRC, .control_port = 1, .vol_reg = 0x1e00, .vol_step = 0x100,
 	.clock_reg = 0x3d20, .rate_reg = 0x3d21, .dump = 0x3f990812,
 };
 const struct ffusb_model ucx2usb_model = {
 	.card = "Fireface UCX II", .n_in = 20, .n_out = 20,
-	.n_src_in = 20, .vol_reg = 0x0500, .vol_step = 0x40,
+	.n_src_in = 20, .control_port = 1, .vol_reg = 0x0500, .vol_step = 0x40,
 	.clock_reg = 0x3064, .rate_reg = 0x3065, .dump = 0x3e0467cd,
+};
+const struct ffusb_model ufxusb_model = {
+	.card = "Fireface UFX (", .n_in = 30, .n_out = 30,
+	.n_src_in = 30, .control_port = 2, .vol_reg = 0x1e00, .vol_step = 0x100,
+	.clock_reg = 0x3d20, .rate_reg = 0x3d21, .dump = 0x3f990812,
+};
+const struct ffusb_model ufx2usb_model = {
+	.card = "Fireface UFX II", .n_in = 30, .n_out = 30,
+	.n_src_in = 30, .control_port = 2, .vol_reg = 0x05a0, .vol_step = 0x30,
+	.clock_reg = 0x3064, .rate_reg = 0x3065, .dump = 0x3e03234a,
+	.mixer_in_base = 0x4000, .mixer_play_base = 0x4780, .mixer_stride = 0x40,
+	.mixer_v2 = true,
+};
+const struct ffusb_model ufx3usb_model = {
+	.card = "Fireface UFX III", .n_in = 94, .n_out = 94,
+	.n_src_in = 94, .control_port = 3, .vol_reg = 0x11a0, .vol_step = 0x30,
+	.clock_reg = 0x3064, .rate_reg = 0x3065, .dump = 0x3e0467cd,
+	.mixer_in_base = 0x4000, .mixer_play_base = 0x5780, .mixer_stride = 0x40,
+	.mixer_v2 = true,
+};
+const struct ffusb_model ufxplususb_model = {
+	.card = "Fireface UFX+", .n_in = 94, .n_out = 94,
+	.n_src_in = 94, .control_port = -1, .vol_reg = 0x11a0, .vol_step = 0x30,
+	.clock_reg = 0x3064, .rate_reg = 0x3065, .dump = 0x3e0467cd,
+	.mixer_in_base = 0x4000, .mixer_play_base = 0x5780, .mixer_stride = 0x40,
+	.mixer_v2 = true, .mixer_ufxplus = true,
 };
 
 /* ---------- encoding (no I/O) ---------- */
@@ -63,6 +88,23 @@ uint16_t ff802usb_encode_gain(float lin)
 	}
 	long v = lround(lin * 32768.0);
 	return (uint16_t)(v < 1 ? 1 : v);
+}
+
+uint32_t ffusb_mix_cmd(const struct ffusb_model *m, int out, int source, float lin)
+{
+	if (!m->mixer_v2) {
+		int mixer_source = source < m->n_src_in ? source :
+			FF802_PLAY_SRC + source - m->n_src_in;
+		return ff802_mixer_cmd(out, mixer_source, ff802usb_encode_gain(lin));
+	}
+
+	int16_t db = m->mixer_ufxplus && !(lin > 0.0f) ? -3000 : ff802_out_vol(lin);
+	uint16_t value = (uint16_t)db & 0x3fff;
+	value |= (m->mixer_ufxplus ? 0 : 0x4000) | ((out & 1) << 15);
+	uint16_t base = source < m->n_src_in ? m->mixer_in_base : m->mixer_play_base;
+	int index = source < m->n_src_in ? source : source - m->n_src_in;
+	uint16_t reg = base + index * m->mixer_stride + out / 2;
+	return (uint32_t)reg << 16 | value;
 }
 
 static void put_word(uint8_t *p, uint32_t w)
@@ -220,8 +262,8 @@ struct ff802usb {
 	unsigned int serial;
 
 	long budget;                /* bytes this sync may still send */
-	uint32_t sent_gain[FF802_N_OUT][FF802_N_SRC];   /* encoded, or UNSENT */
-	uint32_t sent_vol[FF802_N_OUT];
+	uint32_t sent_gain[OFM_N_OUT][OFM_N_SRC];   /* encoded, or UNSENT */
+	uint32_t sent_vol[OFM_N_OUT];
 	uint32_t sent_cmd[OFM_N_DEV_CMD];
 	int routes;
 };
@@ -291,6 +333,24 @@ static void seq_drain(struct ff802usb *f, struct ofm_shm *s)
 	}
 }
 
+int ffusb_select_control_port(int control_port, const unsigned int *caps, int n)
+{
+	unsigned int need = SNDRV_SEQ_PORT_CAP_READ | SNDRV_SEQ_PORT_CAP_WRITE |
+			    SNDRV_SEQ_PORT_CAP_SUBS_READ | SNDRV_SEQ_PORT_CAP_SUBS_WRITE;
+	int eligible = 0, last = -1, active = 0;
+	for (int i = 0; i < n; i++) {
+		if (caps[i] & (SNDRV_SEQ_PORT_CAP_UMP_ENDPOINT | SNDRV_SEQ_PORT_CAP_INACTIVE))
+			continue;
+		active++;
+		last = i;
+		if ((caps[i] & need) == need && control_port == eligible++)
+			return i;
+	}
+	if (control_port < 0 && active >= 3 && last >= 0 && (caps[last] & need) == need)
+		return last;
+	return -1;
+}
+
 /* Finds the interface's sequencer client and the address of its control port. */
 static int find_device(struct ff802usb *f)
 {
@@ -305,22 +365,34 @@ static int find_device(struct ff802usb *f)
 		memset(&pi, 0, sizeof(pi));
 		pi.addr.client = (unsigned char)ci.client;
 		pi.addr.port = 255;    /* QUERY_NEXT_PORT starts after this */
-		int idx = 0;
-		while (ioctl(f->fd, SNDRV_SEQ_IOCTL_QUERY_NEXT_PORT, &pi) == 0) {
+		struct snd_seq_addr addresses[256];
+		unsigned int caps[256];
+		int n = 0;
+		while (n < 256 && ioctl(f->fd, SNDRV_SEQ_IOCTL_QUERY_NEXT_PORT, &pi) == 0) {
+			addresses[n] = pi.addr;
+			caps[n++] = pi.capability;
+		}
+		int selected = ffusb_select_control_port(f->m->control_port, caps, n);
+		if (selected < 0)
+			continue;
+		f->dev = addresses[selected];
+		f->card = ci.card;
+		f->sub = f->m->control_port >= 0 ? f->m->control_port : 0;
+		if (f->m->control_port < 0) {
 			unsigned int need = SNDRV_SEQ_PORT_CAP_READ | SNDRV_SEQ_PORT_CAP_WRITE |
 					    SNDRV_SEQ_PORT_CAP_SUBS_READ | SNDRV_SEQ_PORT_CAP_SUBS_WRITE;
-			if ((pi.capability & need) != need ||
-			    (pi.capability & (SNDRV_SEQ_PORT_CAP_UMP_ENDPOINT |
-					      SNDRV_SEQ_PORT_CAP_INACTIVE)))
-				continue;
-			if (idx++ == CONTROL_PORT) {
-				f->dev = pi.addr;
-				f->card = ci.card;
-				f->sub = CONTROL_PORT;
-				snprintf(f->dev_name, sizeof(f->dev_name), "%s", ci.name);
-				return 0;
+			for (int i = 0; i < selected; i++) {
+				if (caps[i] & (SNDRV_SEQ_PORT_CAP_UMP_ENDPOINT | SNDRV_SEQ_PORT_CAP_INACTIVE))
+					continue;
+				if ((caps[i] & need) != need) {
+					f->sub = -1; /* the rawmidi substream number is ambiguous */
+					break;
+				}
+				f->sub++;
 			}
 		}
+		snprintf(f->dev_name, sizeof(f->dev_name), "%s", ci.name);
+		return 0;
 	}
 	return -ENODEV;
 }
@@ -384,6 +456,26 @@ static void *create(void)
 static void *create_ucx2(void)
 {
 	return create_model(&ucx2usb_model);
+}
+
+static void *create_ufx3(void)
+{
+	return create_model(&ufx3usb_model);
+}
+
+static void *create_ufxplus(void)
+{
+	return create_model(&ufxplususb_model);
+}
+
+static void *create_ufx(void)
+{
+	return create_model(&ufxusb_model);
+}
+
+static void *create_ufx2(void)
+{
+	return create_model(&ufx2usb_model);
 }
 
 static void close_dev(void *h)
@@ -539,17 +631,18 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 	bool room = true;
 
 	/* the mix first, it's what is heard; then the channel settings */
+	int n_src = m->n_src_in + m->n_out;
 	for (int o = 0; o < m->n_out; o++) {
 		bool muted = !(s->out_gain[o] > 0.0f);   /* volume only goes down to -65 dB */
-		for (int k = 0; k < FF802_PLAY_SRC + m->n_out; k++) {
-			if (k == m->n_src_in)
-				k = FF802_PLAY_SRC;      /* no sources between the inputs and playback */
-			uint32_t g = muted ? 0 : ff802usb_encode_gain(s->gain[o][ff802_shm_source(k)]);
-			if (g)
+		for (int k = 0; k < n_src; k++) {
+			int shm_source = k < m->n_src_in ? k : OFM_N_IN + k - m->n_src_in;
+			float lin = muted ? 0.0f : s->gain[o][shm_source];
+			uint32_t g = ffusb_mix_cmd(m, o, k, lin);
+			if (lin > 0.0f)
 				routes++;
 			if (g == f->sent_gain[o][k] || !(room = room && f->budget >= FF802USB_MSG_LEN))
 				continue;
-			if ((r = write_reg(f, ff802_mixer_cmd(o, k, (uint16_t)g))) < 0)
+			if ((r = write_reg(f, g)) < 0)
 				return r;
 			f->sent_gain[o][k] = g;
 		}
@@ -631,3 +724,11 @@ const struct ofm_backend ofm_backend_ff802usb =
 	FFUSB_BACKEND("ff802usb", "Fireface 802 USB", "Fireface 802 (", create);
 const struct ofm_backend ofm_backend_ucx2 =
 	FFUSB_BACKEND("ucx2", "Fireface UCX II", "Fireface UCX II", create_ucx2);
+const struct ofm_backend ofm_backend_ufx =
+	FFUSB_BACKEND("ufx", "Fireface UFX", "Fireface UFX (", create_ufx);
+const struct ofm_backend ofm_backend_ufx2 =
+	FFUSB_BACKEND("ufx2", "Fireface UFX II", "Fireface UFX II", create_ufx2);
+const struct ofm_backend ofm_backend_ufx3 =
+	FFUSB_BACKEND("ufx3", "Fireface UFX III", "Fireface UFX III", create_ufx3);
+const struct ofm_backend ofm_backend_ufxplus =
+	FFUSB_BACKEND("ufxplus", "Fireface UFX+", "Fireface UFX+", create_ufxplus);

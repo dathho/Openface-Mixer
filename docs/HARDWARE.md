@@ -1,7 +1,9 @@
 # Hardware notes
 
-Openface Mixer supports the RME Digiface USB, the RME Fireface 802 and the RME Fireface 800
-(both FireWire) and the RME HDSPe RayDAT (PCIe), and reads the RME ARC USB remote.
+Openface Mixer supports the RME Digiface USB, Fireface 802 (FireWire and USB), Fireface UFX
+(FireWire and USB), UCX II, UFX II, UFX III and UFX+ (USB), Fireface 800 and 400 (FireWire), and HDSPe
+RayDAT (PCIe), and reads
+the RME ARC USB remote.
 
 # RME Digiface USB
 
@@ -213,6 +215,24 @@ TotalMix's names: inputs `AN 1`–`AN 12` (9–12 are the front mic/instrument i
 pairs), `AES`, `A`, `B`. The DSP keeps the same channel numbers at every rate; at 2x speed only
 ADAT channels 1–4 of each port exist, at 4x none.
 
+## Fireface UFX over FireWire
+
+The Linux kernel identifies the UFX as latter-family unit version `0x000003` and streams
+30/22/14 channels in each direction across single/double/quad speed. The DSP mixer, channel
+settings, output faders, status and meters use the same FireWire protocol as the 802, including
+the 30 inputs, 30 stream sources, 30 outputs and two internal FX returns.
+
+Choose **RME Fireface UFX (FireWire)** in the device selector (engine key `ufxfw`). The settings
+panel follows the running clock until a setting is changed, then writes the shared later-family
+configuration word. It exposes clock source, AES input, Optical 2 output, AES output status and
+word-clock single speed; Optical 1 output selection is currently available only when using USB.
+The UFX also exposes the 802-style Low Cut, EQ, Dynamics, Auto Level, FX sends/returns, Reverb and
+Echo controls. Room EQ is not exposed.
+
+Initial startup and preliminary tests with a FireWire UFX have been reported as promising. This is
+not yet full hardware validation; thorough testing on the UFX and UFX III remains pending. Confirm
+routing and levels with monitor volumes low before relying on this support.
+
 ## Fireface 802 over USB (Class Compliant mode)
 
 SysEx on the 802's second MIDI port (sequencer port 1 of the "Fireface 802 (serial)" client):
@@ -292,13 +312,102 @@ TotalMix so the DSP mixer is used rather than one of the fixed Class Compliant r
 word clock single speed `0x3067`, optical out S/PDIF `0x3078`, S/PDIF professional `0x3079`.
 Not checked on a unit with Openface Mixer yet.
 
+## Fireface UFX and UFX II over USB
+
+Both interfaces use Class Compliant USB mode and an ALSA MIDI port for TotalMix DSP commands.
+The third MIDI port (zero-based port 2) is selected for each model. The mapping is based on the
+public [oscmix device sources](https://github.com/huddx01/oscmix): `device_ffufx.c` for the
+original UFX and `device_ffufxii.c` plus the UFX II's contributed USB descriptor. Neither mapping
+has yet been checked with Openface Mixer over USB on a physical unit.
+
+The mixer uses 30 hardware inputs and outputs. USB playback channels are the first 22 at single
+speed, 18 at double speed, and 14 at quad speed; ADAT channel counts in the DSP layout also shrink
+with sample rate. Analog channels are 1–8 line inputs/outputs and 9–12 mic/phones, followed by
+AES L/R and two ADAT banks. UFX and UFX II use separate register layouts:
+
+| Model | Channel settings | Output faders | Mixer crosspoints | Register dump |
+| --- | --- | --- | --- | --- |
+| UFX | `(channel << 8) \| setting`; output channels start at 30 | `0x1e00 + 0x100 × output` | 802-style `0x4000 + 0x40 × output + source` | `0x3f99 = 0x0812` |
+| UFX II | `channel × 0x30 + setting`; output channels start at 30 | `0x05a0 + 0x30 × output` | inputs at `0x4000 + 0x40 × input + output/2`; playback at `0x4780 + 0x40 × playback + output/2` | `0x3e03 = 0x234a` |
+
+Both protocols support per-channel phase, analog input gain/reference, mic options and output
+levels. Clock and optical/AES options are sent as register writes. The UFX II mixer uses signed
+gain in tenths of a decibel with channel-side and parameter flags, as in the oscmix model.
+The UFX original retains the 802-style linear mixer encoding.
+
+The original UFX also uses the 802-style channel-strip and FX-unit register map: Low Cut, 3-band
+EQ, Dynamics, Auto Level, FX sends/returns, Reverb and Echo. UFX II and III have input FX Send
+and output FX Return registers at `channel × 0x30 + 0x01` for inputs and
+`(output offset + channel) × 0x30 + 0x03` for outputs (offset 30 on UFX II, 94 on UFX III),
+in tenths of a dB with −650 for off, based on the oscmix mappings. Reverb (`0x3000`–`0x300d`)
+and Echo (`0x3014`–`0x301a`) use the same global register layout as UCX II. These controls
+are not exposed in the UI for UFX II/III and unknown values are left untouched. Playback FX
+Send and channel EQ/Dynamics are not exposed either. The mappings need hardware verification.
+
+Confirm the control port, channel counts, settings, routing, meters and reconnect/resend behavior
+with monitoring levels reduced on actual UFX and UFX II hardware before relying on this support.
+
+## Fireface UFX III over USB
+
+The UFX III is driven through its fourth ALSA MIDI port (zero-based port 3) in Class Compliant
+mode. The mixer uses the standard RME SysEx register transport on that port. This mapping is
+based on the public [oscmix UFX III implementation](https://github.com/huddx01/oscmix), including
+its 94-channel mixer layout; it has not yet been verified with Openface Mixer on a physical unit.
+
+At 44.1/48 kHz the device exposes 94 channels each way; at 88.2/96 kHz it exposes 54, and at
+176.4/192 kHz it exposes 34. The order is analog 1–12, AES L/R, ADAT 1–16 and MADI 1–64. The
+outputs begin with analog 1–8 and phones 9–12, followed by AES, ADAT and MADI.
+
+Input/output channel setting registers use a 0x30-byte stride: input `channel × 0x30 + setting`,
+output `(94 + channel) × 0x30 + setting`. The engine maps input phase, gain, reference level,
+48V, Hi-Z, Autoset and output phase/reference level. Output faders are `0x11a0 + 0x30 × output`,
+in tenths of a decibel. Clock source/rate are `0x3064`/`0x3065`, and `0x3e04 = 0x67cd` requests a
+register dump.
+
+The mixer uses 0x40-byte source rows. Input sends start at `0x4000`; playback sends at `0x5780`;
+the output pair is selected by `output / 2`, with the output side and parameter in bits 15 and 14.
+The low 14 bits encode signed gain in tenths of a decibel. These register addresses and value
+format follow oscmix's `DEVICE_MIXER_V2` mapping and remain subject to hardware verification.
+
+Test initial operation with monitoring levels reduced: input/output channel counts, routing,
+stereo-side selection, master faders, meters and reconnect/resend behavior all need confirmation
+on a real UFX III.
+
+## Fireface UFX+ over USB
+
+The UFX+ requires USB Class Compliant mode. Thunderbolt is not supported. The engine selects
+the last active ALSA sequencer port of the UFX+ client, provided at least three ports exist and
+the last port supports bidirectional subscriptions. Its mapping follows
+[oscmix UFX+](https://github.com/charlysound/oscmix-ufxplus-linux), not the UFX III's
+channel-setting offsets.
+
+The hardware mixer has 94 inputs and outputs at single speed: 12 analog, AES L/R, two ADAT
+banks and 64 MADI channels. At double and quad speed each ADAT bank and MADI have fewer
+channels. The [RME manual](https://rme-audio.de/downloads/fface_ufxplus_e.pdf) describes
+12- and 24-channel USB audio alternate settings; only the first 12 are mapped to desktop sinks
+and sources until the host's actual selection can be detected. Playback strips 13–24 require the
+24-channel setting, available through 96 kHz.
+
+Channel blocks have stride `0x30`, with output blocks starting at 94. Input phase/gain/reference
+are offsets `0x07`/`0x08`/`0x09`; output phase/reference are `0x07`/`0x08`. Output faders start
+at `0x11a0`. Mixer inputs start at `0x4000`, playback at `0x5780`, with source stride `0x40`
+and output pair as the register offset. Values use signed tenths of a dB, bit 15 for output
+side, bit 14 clear for volume, and -3000 for a muted crosspoint. Global Reverb/Delay and
+input/output FX levels are left untouched and not exposed in the UI. Playback FX sends, channel
+EQ and Dynamics, Room EQ and unverified hardware options are not exposed.
+
+Class Compliant refresh does not return the full routing matrix. The engine writes the saved
+or default mix and channel settings at startup and reconnect, not the hardware's existing
+routes. Openface Mixer has not yet been validated on a physical UFX+: test with monitoring
+levels reduced.
+
 ## TotalMix FX effects
 
-The Fireface 802 and the UCX II have the same TotalMix FX effects, with the parameters in the
-same order: `openface_mixer/fx.py` holds both. The settings live in `st["hw"]["fx"]` in display
-units. Each effect's parameters are sent before its switch, whether the effect is on or off, so
-an effect never runs with settings another controller left in the unit. Every value is a signed
-16-bit integer.
+The Fireface 802, original UFX and UCX II have the same TotalMix FX effects, with the parameters
+in the same order; the UFX follows the 802 command map. `openface_mixer/fx.py` holds their shared
+models. The settings live in `st["hw"]["fx"]` in display units. Each effect's parameters are sent
+before its switch, whether the effect is on or off, so an effect never runs with settings another
+controller left in the unit. Every value is a signed 16-bit integer.
 
 The effects follow the mix. A muted input or playback channel, and one left out because another
 channel is soloed, has its FX send off until the mute or solo ends; the stored send level is
@@ -306,7 +415,7 @@ kept. A stereo-linked input pair gets the left channel's Low Cut, EQ, Dynamics, 
 FX send on both channels; the right channel's own settings stay stored and return when the pair
 is unlinked.
 
-| Effect | 802 command (channel 0–29 in, 30–59 out) | UCX II register `(channel << 6) \|` | Parameters, in order |
+| Effect | 802/UFX command (channel 0–29 in, 30–59 out) | UCX II register `(channel << 6) \|` | Parameters, in order |
 | --- | --- | --- | --- |
 | Low Cut | `0x20`–`0x22` | `0x0c`–`0x0e` | on, frequency 20–500 Hz, slope 0–3 (6/12/18/24 dB/oct) |
 | EQ | `0x40`–`0x4b` | `0x0f`–`0x1a` | on, band 1 type, gain (0.1 dB, ±20 dB), frequency (Hz), Q (×10); band 2 gain, frequency, Q; band 3 type, gain, frequency, Q |
@@ -315,16 +424,16 @@ is unlinked.
 | FX send (inputs) | `0x01` | `0x01` | 0.1 dB, −650 = off |
 | FX return (outputs) | `0x03` | `0x03` | 0.1 dB, −650 = off |
 | Reverb | FX channel `0x3c`, `0x00`–`0x0d` | `0x3000`–`0x300d` | on, type, pre-delay (ms), low cut (Hz), room scale (×100), attack, hold, release (ms), high cut (Hz), time (0.1 s), high damp (Hz), smooth (%), volume (0.1 dB), width (×100) |
-| Echo | FX channel `0x3c`, `0x20`–`0x26` | `0x3014`–`0x301a` | on, type, delay (802: 0.01 s, UCX II: ms; 0–2 s), feedback (%), high cut (0 off, 16/12/8/4/2 kHz), volume (0.1 dB), width (×100) |
+| Echo | FX channel `0x3c`, `0x20`–`0x26` | `0x3014`–`0x301a` | on, type, delay (802/UFX: 0.01 s, UCX II: ms; 0–2 s), feedback (%), high cut (0 off, 16/12/8/4/2 kHz), volume (0.1 dB), width (×100) |
 
 EQ types: band 1 Peak, Low Shelf, High Pass (UCX II also Low Pass); band 3 Peak, High Shelf, Low
-Pass (UCX II also High Pass). Q runs 0.7–5.0 on the 802 and 0.4–9.9 on the UCX II. Reverb types:
-Small Room, Medium Room, Large Room, Walls, Shorty, Attack, Swagger, Old School, Echoistic, 8plus9,
-Grand Wide, Thicker (room scale applies to these), Envelope (attack, hold, release), Gated (hold,
-release), Space (time, high damp).
+Pass (UCX II also High Pass). Q runs 0.7–5.0 on the 802 and UFX, and 0.4–9.9 on the UCX II.
+Reverb types: Small Room, Medium Room, Large Room, Walls, Shorty, Attack, Swagger, Old School,
+Echoistic, 8plus9, Grand Wide, Thicker (room scale applies to these), Envelope (attack, hold,
+release), Gated (hold, release), Space (time, high damp).
 
-Playback channels reach the FX unit through mixers 30 (left) and 31 (right) of the DSP matrix,
-on both interfaces: register `0x4000 + 0x40 × mixer + 0x20 + playback` (the UCX II's `0x47a0` /
+Playback channels reach the FX unit through mixers 30 (left) and 31 (right) of the DSP matrix on
+all three devices: register `0x4000 + 0x40 × mixer + 0x20 + playback` (the UCX II's `0x47a0` /
 `0x47e0` in oscmix's notes), in the mixer's gain encoding. A stereo-linked playback pair sends its
 left channel to the left FX input and its right channel to the right one, both at the left
 channel's send level; a mono channel feeds both.
@@ -335,11 +444,11 @@ and volume calibration in the output's register `0x0b` (0.01 dB, −24–+3 dB).
 Room EQ at `0x35d0 + 0x20 × output`, which is read-only: earlier versions of Openface Mixer wrote
 the switch there.
 
-Not checked on a unit with Openface Mixer yet. Worth checking first: that the 802's reverb types
-are the 15 listed (oscmix's 802 page lists seven older ones: Room 1–4, Envelope, Gated, Classic),
-the 802's echo delay unit (0.01 s per oscmix's notes; snd-firewire-ctl-services gives 0–100), the
-Room EQ delay unit, the playback FX sends' gain encoding over FireWire, and whether the 802 needs
-an equivalent of the `0x40` configuration bit over USB for effects on inputs.
+These effect mappings still need thorough hardware verification. Check that the 802/UFX reverb
+types are the 15 listed (oscmix's 802 page lists seven older ones: Room 1–4, Envelope, Gated,
+Classic), the 802/UFX echo delay unit (0.01 s per oscmix; snd-firewire-ctl-services gives 0–100),
+the Room EQ delay unit, playback FX-send gain encoding over FireWire, and whether USB needs an
+equivalent of the `0x40` configuration bit to enable effects on inputs.
 
 # RME Fireface 800
 
@@ -526,8 +635,9 @@ speed an application's ADAT channel 2 arrives on the strip labelled `A 3`, and A
 and 4 have no strip. Which channels the hardware mixer really uses there can only be settled on
 a card: play to each ADAT channel at 96 kHz under snd-hdspm and see which playback meter moves.
 
-The MADI cards (HDSPe MADI, MADIface, MADI FX) use 64 channels and don't fit the 36-channel mix
-model. None of these cards has been checked with Openface Mixer.
+The MADI cards (HDSPe MADI, MADIface, MADI FX) use 64 channels and do not yet have device models
+in Openface Mixer. The MADI FX also has no Linux mixer driver. None has been checked with Openface
+Mixer.
 
 ## Channels
 

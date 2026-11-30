@@ -76,6 +76,7 @@ class LayoutTest(WindowCase):
 
     def test_control_room_visibility_is_saved_without_changing_audio(self):
         box = self.w.settings.show_boxes[m.CONTROL_ROOM_VIEW]
+        self.assertEqual(box.text(), "Cntrl Rm")
         self.addCleanup(box.setChecked, True)
         old_slot = self.w.st["layouts"][3]
         self.addCleanup(self.w.st["layouts"].__setitem__, 3, old_slot)

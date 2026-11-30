@@ -461,7 +461,7 @@ class SettingsPanel(QWidget):
         show.setVerticalSpacing(px(3))
         self.show_boxes = {}
         groups = [(g, group_title(g)) for g in self.dev.channel_groups()]
-        groups.append((CONTROL_ROOM_VIEW, "Ctl Rm"))
+        groups.append((CONTROL_ROOM_VIEW, "Cntrl Rm"))
         for i, (g, label) in enumerate(groups):
             cb = self.show_boxes[g] = QCheckBox(label)
             cb.setChecked(g not in self.st["hidden"])

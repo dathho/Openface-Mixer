@@ -313,7 +313,7 @@ Speaker B and Phones outputs. Assigned outputs are hidden from the ordinary outp
 remaining available in the matrix and submix selector. Speaker B shares Main Out's fader and mute.
 Choose **None** to unassign Main Out, Speaker B or Phones; Phones can also have several pairs.
 Without Main Out, its monitoring switches and Recall are inactive, but Phones and Talkback still
-work. **Display → Show → Ctl Rm** hides the section without changing its audio; the choice is
+work. **Display → Show → Cntrl Rm** hides the section without changing its audio; the choice is
 included in saved layouts.
 
 The **Control Room** box in the settings panel has TotalMix's monitoring switches. They act on

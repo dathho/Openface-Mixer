@@ -3,16 +3,15 @@
 A TotalMix-style mixer and control panel for the **RME Digiface USB**, the
 **RME Fireface 802** (FireWire, or USB in Class Compliant mode), the **RME Fireface UFX**
 (FireWire or USB in Class Compliant mode), the **RME Fireface UCX II, UFX II, UFX III and UFX+**
-(USB in Class Compliant mode), the **RME Fireface 800 and 400**
-(FireWire) and the **RME HDSPe RayDAT,
+(USB in Class Compliant mode), the **RME Fireface 800 and 400** (FireWire), and the **RME HDSPe RayDAT,
 AIO, AIO Pro and AES** (PCIe) on Linux. [Other TotalMix interfaces](#interfaces-not-supported-yet)
 are not supported yet.
 
 ![Openface Mixer: mixer view with input, playback and output rows, presets and hardware panel](docs/screenshots/mixer.png)
 
 RME's TotalMix only runs on Windows and macOS. Linux streams audio to these interfaces
-(`snd-usb-audio` for the Digiface since kernel 6.12 and the Firefaces over USB,
-`snd-fireface` for the 802, 800 and 400 over FireWire, `snd-hdspm` or `snd-hdspe` for the HDSPe
+(`snd-usb-audio` for the Digiface since kernel 6.12 and USB Firefaces,
+`snd-fireface` for the 802, UFX, 800 and 400 over FireWire, `snd-hdspm` or `snd-hdspe` for the HDSPe
 cards), but nothing gave them the TotalMix workflow. Openface Mixer drives the interface's own
 DSP mixer, over USB or FireWire on the Firefaces and the Digiface and through the kernel driver
 on the HDSPe cards, with the familiar TotalMix workflow.
@@ -70,7 +69,7 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 - **Pan and stereo link like TotalMix:** a mono channel is 3 dB down on both sides at the
   centre. Linking two channels keeps what each had on its own, and unlinking brings it back.
 - **Hardware panel:** clock source, ADAT or S/PDIF per optical port, and input lock/sync/rate status.
-  On the Fireface 802, UCX II, UFX, UFX II and UFX III also the AES/S/PDIF and optical options of TotalMix's settings
+  On the Fireface 802, UCX II and supported UFX models also the AES/S/PDIF and optical options of TotalMix's settings
   dialog, on the Fireface 800 and 400 the line levels and the S/PDIF, optical and word clock
   options, on the HDSPe cards clock mode, preferred sync reference, internal rate, levels (AIO)
   and the S/PDIF, AES and word clock options.
@@ -79,10 +78,10 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   Inst on inputs AN 9–12, and level on outputs AN 1–8.
 - **Channel settings (Fireface UCX II):** phase invert on every channel, gain on AN 1–8, 48V on
   AN 1/2, level on AN 3–8, Hi-Z on AN 3/4, and level on outputs AN 1–6 and the phones.
-- **Channel settings (Fireface UFX III):** phase invert on all channels, input gain and reference
-  levels, microphone phantom power, Hi-Z and Autoset, plus analog output levels.
 - **Channel settings (Fireface UFX and UFX II):** phase invert, input gain/reference levels,
   microphone phantom power, Hi-Z and Autoset, plus analog output levels.
+  The UFX III provides the same controls across its analog inputs and outputs, and the UFX+
+  exposes its supported analog levels and microphone options.
   On UFX, UFX II and UFX III, each input's **⚙** next to Mute opens settings with Stereo, FX Send, and,
   for AN 9–12, Gain, 48V and Inst. UFX II and III also have Gain on AN 1–8; on the original
   UFX those inputs have reference levels instead. Linked inputs also have Width: 1 is stereo,
@@ -117,8 +116,8 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   are disabled because their mapping is not established. On those models **FX?**, the effect
   windows, and **?** on the global buttons identify unknown hardware settings; the app leaves
   them untouched until set. Enabling an effect sends its displayed parameters. A preset with
-  unknown values warns on recall and leaves those hardware values unchanged. These controls need
-  hardware verification.
+  unknown values warns on recall and leaves those hardware values unchanged. UFX+ input FX Send
+  and output FX Return are also available. These controls need hardware verification.
 - **TotalMix FX effects (Fireface 802, original UFX and UCX II):** the **EQ** and **D** buttons on every
   hardware input and output strip open TotalMix's EQ panel (Low Cut and a 3-band parametric EQ
   with its response curve) and Dynamics panel (compressor, expander and Auto Level); they light
@@ -171,7 +170,7 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 
 - Linux 6.12 or newer (Digiface USB support in `snd-usb-audio`), or for the Fireface 802, UFX,
   800 or 400 a FireWire port and the `snd-fireface` driver (in the kernel since 5.x), or for the
-  802 or a USB Fireface in Class Compliant mode (`snd-usb-audio`, any recent kernel),
+  USB Firefaces the interface in Class Compliant mode (`snd-usb-audio`, any recent kernel),
   or for the HDSPe cards the `snd-hdspm` driver (in the kernel; cards before 2022) or the
   `snd-hdspe` driver (cards from 2022 on, see below)
 - The Digiface USB on its standard firmware, **not** Class Compliant mode. Its Class Compliant
@@ -591,6 +590,27 @@ S/PDIF settings are the driver's ALSA controls, which Openface Mixer reads and w
 aren't stored with the mix. Don't run `hdspmixer` alongside it: the last one to write wins.
 With two cards of the same model, the settings panel lets you pick which one to mix.
 
+### Fireface UFX family
+
+Select **RME Fireface UFX**, **UFX II**, **UFX III**, or **UFX+** for USB Class Compliant mode.
+The original UFX also supports FireWire via **RME Fireface UFX (FireWire)** (`ufxfw`). The USB
+engine keys are `ufx`, `ufx2`, `ufx3`, and `ufxplus`. The UFX+ does not support Thunderbolt.
+
+UFX and UFX II have 30 hardware inputs and outputs at single speed, with 22 USB playback
+channels. UFX III has 94 channels in each direction at single speed, 54 at double speed, and 34
+at quad speed. UFX+ has 94 hardware inputs and outputs at single speed, including MADI, but its
+desktop sinks and sources are limited to the first 12 USB channels because the selected USB
+alternate setting cannot yet be detected. Playback strips 13–24 require the 24-channel setting.
+
+The original UFX provides 802-style effects controls. UFX II, III and + channel effects and
+global effects controls are not exposed. The engine restores its saved or default routing on
+startup and reconnect; it does not read the full hardware mixer. Don't run another mixer at the
+same time.
+
+The USB mappings have not been verified on physical UFX family hardware. Initial UFX FireWire
+testing was promising but incomplete. Start with monitoring levels low and confirm routing,
+settings, meters and reconnect behavior before relying on them. See [hardware notes](docs/HARDWARE.md).
+
 ## Files
 
 | Path | Contents |
@@ -606,7 +626,8 @@ With two cards of the same model, the settings panel lets you pick which one to 
 | `~/.config/openface-mixer/ff802/` | The same files for the Fireface 802 (its clock, AES and channel settings are saved in its `state.json` and `matrix.bin`) |
 | `~/.config/openface-mixer/ff802usb/` | The same for the Fireface 802 over USB |
 | `~/.config/openface-mixer/ff800/` | The same for the Fireface 800 |
-| `~/.config/openface-mixer/ucx2/`, `ufx/`, `ufxfw/`, `ufx2/`, `ff400/` | The same for the UCX II, UFX USB, UFX FireWire, UFX II and Fireface 400 |
+| `~/.config/openface-mixer/ucx2/`, `ff400/` | The same for the Fireface UCX II and 400 |
+| `~/.config/openface-mixer/ufx/`, `ufxfw/`, `ufx2/`, `ufx3/`, `ufxplus/` | The same for each UFX model and connection |
 | `~/.config/openface-mixer/raydat/`, `aio/`, `aiopro/`, `aes/` | The same for the HDSPe cards |
 | `~/.config/openface-mixer/device` | The device the GUI opened last |
 | `~/.config/openface-mixer/ui.json` | Window (UI) scale and size, the Updates choices, the meter options, the ARC USB keys and the Tray icon setting, shared by all devices |
@@ -671,7 +692,8 @@ These TotalMix interfaces are left out for now:
 | Interface | Why |
 | --- | --- |
 | HDSPe MADI, MADI FX, MADIface USB/XT/Pro | Not implemented yet; the MADI FX also has no Linux mixer driver |
-| Fireface 802 FS | Not implemented yet |
+| Fireface 802 FS | Its Class Compliant mixer protocol is only partially documented |
+| Fireface UCX (original) | Its FireWire mic channel DSP protocol isn't documented for Linux |
 | Babyface Pro FS | The kernel exposes its mixer but no meters; a candidate for later |
 | Babyface, Babyface Pro, Fireface UC | No Linux access to their mixers |
 | HDSP 9632/9652, Multiface, Digiface (PCI), RPM | The older `snd-hdsp` driver: firmware loading and a different mixer; the RPM has no mixer |

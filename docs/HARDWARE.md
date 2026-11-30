@@ -341,7 +341,7 @@ AES L/R and two ADAT banks. UFX and UFX II use separate register layouts:
 
 | Model | Channel settings | Output faders | Mixer crosspoints | Register dump |
 | --- | --- | --- | --- | --- |
-| UFX | `(channel << 8) | setting`; output channels start at 30 | `0x1e00 + 0x100 × output` | 802-style `0x4000 + 0x40 × output + source` | `0x3f99 = 0x0812` |
+| UFX | `(channel << 8) \| setting`; output channels start at 30 | `0x1e00 + 0x100 × output` | 802-style `0x4000 + 0x40 × output + source` | `0x3f99 = 0x0812` |
 | UFX II | `channel × 0x30 + setting`; output channels start at 30 | `0x05a0 + 0x30 × output` | inputs at `0x4000 + 0x40 × input + output/2`; playback at `0x4780 + 0x40 × playback + output/2` | `0x3e03 = 0x234a` |
 
 Both protocols support per-channel phase, analog input gain/reference, mic options and output

@@ -431,6 +431,8 @@ static void check_meter_rates(void)
 		{ &ofm_backend_ucx2, 30000, 100000 },
 		{ &ofm_backend_ufx, 30000, 100000 },
 		{ &ofm_backend_ufx2, 30000, 100000 },
+		{ &ofm_backend_ufx3, 30000, 100000 },
+		{ &ofm_backend_ufxplus, 30000, 100000 },
 		{ &ofm_backend_raydat, 20000, 1000000 },
 		{ &ofm_backend_aio, 20000, 1000000 },
 		{ &ofm_backend_aiopro, 20000, 1000000 },

@@ -55,6 +55,7 @@ def damaged_mixes():
                   {"on": False, "sends": "x"}, {"on": False, "sends": [["in:0"]]},
                   {"on": False, "sends": [["out:0", 1]]},
                   {"on": False, "sends": [["in:0", m.N_PAIRS]]},
+                  {"on": False, "sends": [["in:99", 0]]},
                   {"on": False, "sends": [[f"in:{m.N_IN}", 0]]},
                   {"on": False, "sends": [["in:0", True]]},
                   {"on": False, "sends": ["in:0"]}):

@@ -124,7 +124,7 @@ app.MainWindow
  ├─ widgets.py      Strip = name tag + Knob + S/M/ST buttons + Fader + Meter + readouts
  │                  Row = a title that folds the row + its Strips + docked global FX panel
  ├─ matrix_view.py  grid editor for the same sends
- ├─ fx.py / fx_panels.py  TotalMix FX effects (802, UFX, UCX II): commands / floating EQ, D windows and FX panels
+ ├─ fx.py / fx_panels.py  TotalMix FX effects (802, UFX, UCX II): model and commands / EQ, D, FX panels
  ├─ settings_panel  hardware.Hardware (amixer)  /  hardware.pw_digiface_card (pactl)
  │                  hardware.pw_clock, set_pw_clock (pw-metadata: PipeWire's rate and buffer)
  ├─ sinks.py        the desktop sinks and sources (no Qt) ──config.save_sinks()──▶ sinks.conf

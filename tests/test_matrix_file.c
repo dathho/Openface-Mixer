@@ -133,7 +133,7 @@ static void test_known_formats(void)
 	       shm.out_gain[35] == 0.5f && shm.out_gain[36] == 0.0f,
 	       "previous OFM4 layout not expanded");
 
-	/* the old 34 x 66 layout: its playback columns move up to source 36 */
+	/* the old 34 x 66 layout: playback columns move up to OFM_N_IN */
 	for (int with_mode = 0; with_mode < 2; with_mode++) {
 		start(with_mode ? "OFM2" : "OFM3");
 		if (with_mode)

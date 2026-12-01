@@ -138,7 +138,7 @@ class SettingsTest(unittest.TestCase):
                         opt1_out=1, opt2_out=1, aes_pro=1)
         commands = ufx.usb_commands(settings)
         for word in (0x1D060001, 0x080701C2, 0x08080001, 0x3B070001,
-                     0x1E080003, 0x3D201000, 0x3D220001, 0x3D400001,
+                     0x1E080003, 0x3D200004, 0x3D220001, 0x3D400001,
                      0x3D410001, 0x3D420001, 0x3D460001, 0x3F990812):
             self.assertIn(word, commands, hex(word))
         self.assertNotIn(0, commands)

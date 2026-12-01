@@ -27,6 +27,7 @@
 #define DEFAULT_BUDGET  384        /* bytes per tick when the MIDI buffer can't be read */
 #define BUDGET_MARGIN   128        /* left free for other writers (PipeWire's MIDI bridge) */
 #define LEVELS_TIMEOUT_MS 1000     /* meters count as live while level packets keep coming */
+#define CLOCK_READBACK_MS 1500   /* wait before asking for the clock source after setting it */
 #define WRITE_TIMEOUT_MS 200
 #define SEQ_EXT_MASK    0xc0000000u  /* flag bits the kernel keeps in ext.len */
 #ifndef SNDRV_SEQ_PORT_CAP_UMP_ENDPOINT
@@ -259,6 +260,8 @@ struct ff802usb {
 	unsigned int seen_levels;
 	struct timespec last_levels;
 	struct timespec last_reply;  /* the unit's last SysEx, or when the port was opened */
+	struct timespec clock_written;   /* when the clock source was last set, for a fresh dump */
+	bool clock_dump_due;
 	unsigned int serial;
 
 	long budget;                /* bytes this sync may still send */
@@ -660,6 +663,10 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 		if ((r = write_reg(f, c)) < 0)
 			return r;
 		f->sent_cmd[i] = c;
+		if (((c >> 16) & 0x7fff) == m->clock_reg) {
+			clock_gettime(CLOCK_MONOTONIC, &f->clock_written);
+			f->clock_dump_due = true;
+		}
 	}
 	f->routes = routes;
 	/* more to send and the port is taking it: the unit's replies wait behind that, so this
@@ -684,6 +691,14 @@ static int meters(void *h, struct ofm_shm *s)
 	if (f->info.level_packets != f->seen_levels) {
 		f->seen_levels = f->info.level_packets;
 		clock_gettime(CLOCK_MONOTONIC, &f->last_levels);
+	}
+
+	/* the unit does not announce a clock source change, so read it back once it has settled
+	 * (and not just from the dump at open, which comes before the source is set) */
+	if (f->clock_dump_due && ms_since(&f->clock_written) > CLOCK_READBACK_MS) {
+		f->clock_dump_due = false;
+		f->budget = FF802USB_MSG_LEN;
+		write_reg(f, f->m->dump);
 	}
 
 	/* keep-alive and the next level request, as TotalMix for iPad and oscmix send them */

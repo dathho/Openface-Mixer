@@ -107,6 +107,22 @@ class RayDATClockTest(WindowCase):
 
 
 class DesktopAudioTest(WindowCase):
+    def test_port_selection_labels_are_smaller_than_menu_choices(self):
+        p = self.w.settings
+        self.addCleanup(p._desktop_audio_none)
+        self.addCleanup(p._desktop_capture_none)
+        p.desktop_audio_actions[2].setChecked(True)
+        p.desktop_capture_actions[(0, False)].setChecked(True)
+        self.settle()
+        for button, menu in ((p.desktop_audio_btn, p.desktop_audio_menu),
+                             (p.desktop_capture_btn, p.desktop_capture_menu)):
+            self.assertNotEqual(button.text(), "None")
+            self.assertLess(button.font().pixelSize(), menu.font().pixelSize())
+        for action in p.desktop_capture_menu.actions():
+            if action.menu():
+                self.assertEqual(action.menu().font().pixelSize(),
+                                 p.desktop_capture_menu.font().pixelSize())
+
     def test_settings_show_hardware_inputs_before_outputs(self):
         p = self.w.settings
         grid = p.desktop_capture_btn.parentWidget().layout()

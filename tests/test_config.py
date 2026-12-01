@@ -10,7 +10,7 @@ from array import array
 from pathlib import Path
 from unittest import mock
 
-from openface_mixer import config, control_room, model as m
+from openface_mixer import config, control_room, model as m, sinks
 from openface_mixer.devices import DEVICES
 
 
@@ -159,6 +159,13 @@ class StateFileTest(unittest.TestCase):
         self.assertEqual(list(self.dir.iterdir()), [])
         self.usable(st)
 
+    def test_existing_state_without_desktop_audio_stays_off(self):
+        self.path.write_text(saved(good_state()))
+        st, problem = config.load_state()
+        self.assertIsNone(problem)
+        self.assertEqual(st["desktop_playback"], [])
+        self.assertEqual(st["desktop_capture"], [])
+
     def test_round_trip(self):
         st = good_state()
         config.save_state(st)
@@ -259,6 +266,10 @@ class DeviceStateTest(unittest.TestCase):
                 self.assertIsNone(problem)
                 both = dev.all_channels("play") & dev.all_channels("out")
                 self.assertEqual(self.routes(st), {("play", c, c) for c in both})
+                mono, _stereo = sinks.capture_choices(dev)
+                self.assertEqual(st["desktop_capture"],
+                                 [{"ch": mono[0][0], "stereo": False}] if mono else [])
+                self.assertEqual(st["desktop_playback"], sinks.playback_pairs(dev)[:1])
                 config.matrix_file_bytes(st, dev)
 
     def test_sends_on_channels_the_interface_lacks_are_cleared(self):

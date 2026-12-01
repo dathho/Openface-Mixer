@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import APP_ID
 from . import control_room, sinks
-from .devices import DEFAULT, DEVICES
+from .devices import DEFAULT, DEVICES, UFX_INPUT_DEVICES
 from .model import (
     clear_sends_outside, compute_matrix, compute_out_gains, is_index, is_num, upgrade_state,
 )
@@ -52,6 +52,10 @@ def sinks_file(dev=DEFAULT):
 
 def presets_file(dev=DEFAULT):
     return device_dir(dev) / "presets.json"       # the 8 snapshot slots
+
+
+def channel_fx_presets_file():
+    return CONFIG_DIR / "channel-fx-presets.json"  # shared across supported interfaces
 
 
 def previous_mix_file(dev=DEFAULT):
@@ -97,6 +101,7 @@ def load_state(dev=DEFAULT):
     phones = dev.phones_pair(1)
     path = state_file(dev)
     bak = backup_file(path)
+    first_install = not path.exists() and not bak.exists()
     problem = None
     st = _read_state(path, phones, True)
     if st is None:
@@ -110,6 +115,11 @@ def load_state(dev=DEFAULT):
         else:
             problem = "reset" if path.exists() else None
             st = _read_state(path, phones, False) or upgrade_state(None, phones)
+            if first_install:
+                st["desktop_playback"] = sinks.playback_pairs(dev)[:1]
+                mono, _stereo = sinks.capture_choices(dev)
+                st["desktop_capture"] = ([{"ch": mono[0][0], "stereo": False}]
+                                         if mono else [])
     return ready_state(st, dev), problem
 
 
@@ -122,6 +132,9 @@ def ready_state(st, dev=DEFAULT):
     st["desktop_playback"] = sinks.checked_playback_ports(st.get("desktop_playback"), dev)
     st["desktop_capture"] = sinks.checked_capture_ports(st.get("desktop_capture"), dev)
     st["desktop_capture_levels"] = sinks.checked_capture_levels(st.get("desktop_capture_levels"))
+    if dev.key not in UFX_INPUT_DEVICES:
+        st["strip_submix"] = {}
+        st["send_levels"] = {}
     clear_sends_outside(st, dev.all_channels)
     return st
 
@@ -141,7 +154,9 @@ def matrix_file_bytes(st, dev=DEFAULT):
     """matrix.bin: magic, gain matrix, output gains (all little-endian), then for devices with
     settings "OFD2", the configuration word, the number of command slots and the slots. Solo is left out, so an
     engine started without the GUI never comes up with channels soloed."""
-    gains, out_gains = control_room.apply(st, compute_matrix(st, solo=False),
+    gains, out_gains = control_room.apply(st, compute_matrix(
+        st, solo=False, input_width=dev.key in UFX_INPUT_DEVICES,
+        playback_width=dev.key in UFX_INPUT_DEVICES),
                                           compute_out_gains(st), talkback=False)
     data = struct.pack("<I", MATRIX_MAGIC) + gains.tobytes() + out_gains.tobytes()
     no_solo = {k: [False] * len(v) for k, v in st["solo"].items()}   # FX sends follow solo too

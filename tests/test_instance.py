@@ -103,6 +103,7 @@ class FakeWindow:
     def __init__(self, dev, background):
         self.dev, self.background = dev, background
         self.shown, self.switch_to, self.reopen_geometry = False, None, None
+        self._scale_reopen = False
         self.st = {"desktop_playback": [], "desktop_capture": []}
         self._start_timer = mock.Mock()
         self._start_timer.isActive.return_value = False
@@ -177,6 +178,35 @@ class RunTest(unittest.TestCase):
     def test_a_normal_window_stays_normal(self):
         _code, made = self.run_windows(False, True, ["digiface", None])
         self.assertEqual(made, [("digiface", False, True), ("digiface", False, True)])
+
+    def test_scale_replacement_is_shown_before_old_window_closes(self):
+        from openface_mixer import app
+        windows, events = [], []
+
+        def make(dev, background):
+            w = FakeWindow(dev, background)
+            index = len(windows)
+            events.append(("build", index))
+            w.show = lambda: events.append(("show", index))
+            w.close = lambda: events.append(("close", index))
+            w.deleteLater = lambda: events.append(("delete", index))
+            windows.append(w)
+            return w
+
+        def exec_():
+            if len(windows) == 1:
+                windows[0]._scale_reopen = True
+                windows[0].switch_to = windows[0].dev.key
+            return 0
+
+        with mock.patch.object(app, "MainWindow", make), \
+                mock.patch.object(app, "tell_running", return_value=False), \
+                mock.patch.object(app, "listen", return_value=mock.Mock()), \
+                mock.patch.object(app, "apply_theme"), \
+                mock.patch.object(app, "save_device_choice"):
+            app.run(mock.Mock(exec=exec_), DEVICES["digiface"], False, True)
+        self.assertEqual(events, [("build", 0), ("show", 0), ("build", 1), ("show", 1),
+                                  ("close", 0), ("delete", 0)])
 
     def test_started_with_show(self):
         _code, made = self.run_windows(True, True, [None])

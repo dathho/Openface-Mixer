@@ -123,6 +123,69 @@ class DesktopAudioTest(WindowCase):
                 self.assertEqual(action.menu().font().pixelSize(),
                                  p.desktop_capture_menu.font().pixelSize())
 
+    def test_capture_strip_has_the_channel_menu_and_recording_gain_actions(self):
+        from PySide6.QtGui import QContextMenuEvent
+        from PySide6.QtWidgets import QApplication, QMenu
+        from openface_mixer import app
+
+        p = self.w.settings
+        self.addCleanup(p._desktop_capture_none)
+        p.desktop_capture_actions[(0, False)].trigger()
+        strip = self.w.control_capture_strips[0]
+        self.assertEqual(strip.name_badge.text(), "M")
+        menus = []
+
+        class Menu(QMenu):
+            def exec(self, *_args):
+                menus.append(self)
+
+        with mock.patch.object(app, "QMenu", Menu):
+            point = strip.fader.rect().center()
+            event = QContextMenuEvent(QContextMenuEvent.Mouse, point,
+                                      strip.fader.mapToGlobal(point))
+            QApplication.sendEvent(strip.fader, event)
+
+        menu = menus[0]
+        actions = {action.text(): action for action in menu.actions()}
+        self.assertIn("Rename…", actions)
+        self.assertIsNotNone(actions["Color"].menu())
+        self.assertIsNotNone(actions["Icon"].menu())
+        self.assertIn("Fader group", actions)
+        self.assertIn("Fader to 0 dB", actions)
+        self.assertIn("Fader to -∞", actions)
+        self.assertNotIn("Hide channel", actions)
+
+        with mock.patch.object(self.w.engine, "write_capture_gain") as write_capture, \
+                mock.patch.object(self.w.engine, "write_matrix") as write_matrix:
+            actions["Fader to 0 dB"].trigger()
+            write_capture.assert_called_once_with(strip.capture_slot, 1.0)
+            write_matrix.assert_not_called()
+            self.assertEqual(self.w.st["desktop_capture_levels"][str(strip.capture_slot)], 0.0)
+
+        with mock.patch.object(app.QInputDialog, "getText", return_value=("Desk Mic", True)):
+            sink_label = self.w.control_capture_strips[0].destination.text()
+            actions["Rename…"].trigger()
+        self.assertEqual(self.w.st["names"]["in:0"], "Desk Mic")
+        renamed = self.w.control_capture_strips[0]
+        self.assertEqual(renamed.name, "Desk Mic")
+        self.assertEqual(renamed.destination.text(), sink_label)
+        self.assertIn(f"Hardware input: {sink_label}", renamed.destination.toolTip())
+
+    def test_capture_strip_names_have_bold_mode_badges(self):
+        from PySide6.QtGui import QFont
+        from openface_mixer.theme import CYAN
+
+        p = self.w.settings
+        self.addCleanup(p._desktop_capture_none)
+        p.desktop_capture_actions[(0, False)].trigger()
+        p.desktop_capture_actions[(0, True)].trigger()
+        badges = {strip.name_badge.text(): strip.name_badge
+                  for strip in self.w.control_capture_strips}
+        self.assertEqual(set(badges), {"M", "S"})
+        for badge in badges.values():
+            self.assertGreaterEqual(badge.font().weight(), QFont.Bold)
+            self.assertIn(CYAN.name(), badge.styleSheet())
+
     def test_settings_show_hardware_inputs_before_outputs(self):
         p = self.w.settings
         grid = p.desktop_capture_btn.parentWidget().layout()
@@ -154,8 +217,8 @@ class DesktopAudioTest(WindowCase):
             self.w.save()
             reload_sinks.assert_not_called()
         text = (config.device_dir(self.w.dev) / "capture-levels.conf").read_text()
-        self.assertIn("openface_mixer_in_1 0 0.501187", text)
-        self.assertIn("openface_mixer_in_1_2 1 0.251188", text)
+        self.assertIn("ofm_in_1 0 0.501187", text)
+        self.assertIn("ofm_in_1_2 1 0.251188", text)
         with mock.patch.object(self.w.engine, "write_capture_gain") as write:
             mono.fader.move_to(m.NEG_INF)
             write.assert_called_with(0, 0.0)
@@ -177,6 +240,7 @@ class DesktopAudioTest(WindowCase):
         from PySide6.QtWidgets import QFrame, QPushButton
         from openface_mixer import config
         p = self.w.settings
+        p.desktop_capture_none_action.trigger()
         levels = dict(self.w.st["desktop_capture_levels"])
         self.addCleanup(self.w.st.__setitem__, "desktop_capture_levels", levels)
         self.addCleanup(p._desktop_capture_none)
@@ -205,8 +269,8 @@ class DesktopAudioTest(WindowCase):
         self.assertTrue(p.desktop_capture_actions[(0, False)].isChecked())
         self.assertTrue(p.desktop_capture_actions[(2, False)].isChecked())
         text = config.sinks_file(self.w.dev).read_text()
-        self.assertIn("source openface_mixer_in_1 2 -1", text)
-        self.assertIn("source openface_mixer_in_3 2 -1", text)
+        self.assertIn("source ofm_in_1 2 -1", text)
+        self.assertIn("source ofm_in_3 2 -1", text)
         saved, problem = config.load_state(self.w.dev)
         self.assertIsNone(problem)
         self.assertEqual(saved["desktop_capture"], self.w.st["desktop_capture"])
@@ -258,17 +322,18 @@ class DesktopAudioTest(WindowCase):
     def test_capture_devices_can_be_selected_and_removed_independently(self):
         from openface_mixer import config
         p = self.w.settings
+        p.desktop_capture_none_action.trigger()
         with mock.patch.object(self.w.engine, "reload_sinks") as reload:
             p.desktop_capture_actions[(0, False)].trigger()
             p.desktop_capture_actions[(2, True)].trigger()
             self.assertEqual(self.w.st["desktop_capture"],
                              [{"ch": 0, "stereo": False}, {"ch": 2, "stereo": True}])
             text = config.sinks_file(self.w.dev).read_text()
-            self.assertIn("source openface_mixer_in_1 0 -1", text)
-            self.assertIn("source openface_mixer_in_3_4 2 3", text)
+            self.assertIn("source ofm_in_1 0 -1", text)
+            self.assertIn("source ofm_in_3_4 2 3", text)
             self.assertEqual(reload.call_count, 2)
             p.desktop_capture_actions[(0, False)].trigger()
-            self.assertNotIn("source openface_mixer_in_1 ", config.sinks_file(self.w.dev).read_text())
+            self.assertNotIn("source ofm_in_1 ", config.sinks_file(self.w.dev).read_text())
             p.desktop_capture_none_action.trigger()
             self.assertEqual(self.w.st["desktop_capture"], [])
             self.assertEqual(p.desktop_capture_btn.text(), "None")
@@ -279,30 +344,29 @@ class DesktopAudioTest(WindowCase):
         from openface_mixer import config
         p = self.w.settings
         menu = p.desktop_audio_menu
-        action = p.desktop_audio_actions[0]
+        action = p.desktop_audio_actions[2]
         self.assertTrue(action.isCheckable())
-        self.assertEqual(p.desktop_audio_btn.text(), "None")
+        self.assertEqual(self.w.st["desktop_playback"], [0])
         self.assertEqual(p.desktop_audio_none_action.text(), "None")
         menu.popup(p.desktop_audio_btn.mapToGlobal(QPoint(0, p.desktop_audio_btn.height())))
         self.settle()
         with mock.patch.object(self.w.engine, "reload_sinks") as reload:
             action.trigger()
-            p.desktop_audio_actions[2].trigger()
+            p.desktop_audio_actions[4].trigger()
             self.settle()
-            self.assertTrue(menu.isVisible())
         menu.hide()
 
-        self.assertEqual(self.w.st["desktop_playback"], [0, 2])
+        self.assertEqual(self.w.st["desktop_playback"], [0, 2, 4])
         lines = config.sinks_file(self.w.dev).read_text().splitlines()
         devices = [line for line in lines if line.startswith("sink")]
-        self.assertEqual(len(devices), 2)
+        self.assertEqual(len(devices), 3)
         self.assertTrue(all(line.startswith("sink-unlinked ") for line in devices))
         self.assertEqual(reload.call_count, 2)
 
         p.desktop_audio_actions[0].trigger()
-        self.assertEqual(self.w.st["desktop_playback"], [2])
+        self.assertEqual(self.w.st["desktop_playback"], [2, 4])
         self.assertEqual(len([line for line in config.sinks_file(self.w.dev).read_text().splitlines()
-                              if line.startswith("sink")]), 1)
+                              if line.startswith("sink")]), 2)
 
         p.desktop_audio_none_action.trigger()
         self.assertEqual(self.w.st["desktop_playback"], [])

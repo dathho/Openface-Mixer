@@ -193,6 +193,29 @@ class Engine:
         return subprocess.run(["systemctl", "--user", "cat", self.dev.service],
                               capture_output=True).returncode == 0
 
+    def set_login_start(self, enabled):
+        """Enable or disable login startup without starting or stopping the current engine."""
+        try:
+            if not self.has_service():
+                return ("Desktop Audio will not start at login: install the engine user service"
+                        if enabled else None)
+            action = "enable" if enabled else "disable"
+            p = subprocess.run(["systemctl", "--user", action, self.dev.service],
+                               capture_output=True, text=True)
+            if p.returncode:
+                return (f"Could not configure engine login startup: "
+                        f"{p.stderr.strip() or self.dev.service}")
+            if enabled:
+                p = subprocess.run(["systemctl", "--user", "is-enabled", self.dev.service],
+                                   capture_output=True, text=True)
+                if p.returncode or p.stdout.strip() != "enabled":
+                    detail = p.stderr.strip() or p.stdout.strip() or "unknown service state"
+                    return (f"Desktop Audio will not start at login ({detail}): "
+                            "install or update the engine user service")
+        except OSError as e:
+            return f"Could not configure engine login startup: {e}"
+        return None
+
     def start(self):
         b = self.checkout_binary()
         if b:

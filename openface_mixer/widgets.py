@@ -5,7 +5,7 @@ import html
 import math
 import time
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
 
 from .model import FADER_MIN_DB, NEG_INF, db2pos, fader_db, fmt_db, lin2db, parse_db, pos2db
 from .theme import (
-    CYAN, DIM, GROUP_COLOR, HAIR, KIND_COLOR, MONO, MONO_STACK, MUTED, RED, SANS, SOLO, TEXT,
+    CYAN, DIM, GROUP_COLOR, HAIR, KIND_COLOR, MONO, MONO_STACK, MUTE, MUTED, RED, SANS, SOLO, TEXT,
+    WARN,
     caption_html, font, icon_pixmap, px,
 )
 from .wheel import Wheel
@@ -203,12 +204,13 @@ class Fader(QWidget):
     type_requested = Signal()      # Enter: type the level (the strip shows the editor)
     SCALE = (6, 0, -5, -10, -15, -20, -30, -40, -60)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, compact=False):
         super().__init__(parent)
+        self.compact = compact
         self.pos = db2pos(0.0)
         self.setMinimumHeight(px(60))
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
-        self.setFixedWidth(px(34))
+        self.setFixedWidth(px(24 if compact else 34))
         self._drag = None
         self._wheel = Wheel()
         self.setCursor(Qt.PointingHandCursor)
@@ -302,9 +304,9 @@ class Fader(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         top, bot = self._track()
-        tx = px(9)   # track centre
+        tx = px(7 if self.compact else 9)   # track centre
         # printed scale between fader and meter, as in Pro Tools
-        p.setFont(font(SANS, 8, QFont.Medium))
+        p.setFont(font(SANS, 7 if self.compact else 8, QFont.Medium))
         last = None
         for db in self.SCALE:
             y = bot - db2pos(db) * (bot - top)
@@ -312,7 +314,10 @@ class Fader(QWidget):
                 continue   # short fader: drop marks that would overlap
             last = y
             p.setPen(QColor("#e6f3f6") if db == 0 else QColor(MUTED))
-            p.drawText(QRectF(tx + px(9), y - px(6), px(15), px(12)), Qt.AlignRight | Qt.AlignVCenter,
+            scale_x = tx + px(6 if self.compact else 9)
+            scale_width = self.width() - scale_x if self.compact else px(15)
+            p.drawText(QRectF(scale_x, y - px(6), scale_width, px(12)),
+                       Qt.AlignRight | Qt.AlignVCenter,
                        str(abs(db)))
         # groove
         gw = px(3)
@@ -324,7 +329,7 @@ class Fader(QWidget):
             p.setBrush(QColor(42, 212, 255, 70))
             p.drawRoundedRect(QRectF(tx - gw / 2, y, gw, bot - y + px(4)), gw / 2, gw / 2)
         # cap: flat, dark, with a cyan index line
-        cw, ch = px(16), px(24)
+        cw, ch = px(10 if self.compact else 16), px(24)
         cap = QRectF(tx - cw / 2, y - ch / 2, cw, ch)
         p.setBrush(QColor(0, 0, 0, 90))
         p.drawRoundedRect(cap.translated(0, px(2)), px(3), px(3))
@@ -557,7 +562,7 @@ class Strip(QFrame):
 
     def __init__(self, key, title, channels, kind, show_pan=True, show_stereo=False,
                  show_solo=False, show_settings=False, standard=None, color=None, icon=None,
-                 show_fx=False, show_cue=False, parent=None):
+                 show_fx=False, show_cue=False, parent=None, name_badge=None):
         super().__init__(parent)
         self.key = key
         self.name = title                    # shown name (custom or standard), unshortened
@@ -587,6 +592,13 @@ class Strip(QFrame):
         self.title.setCursor(Qt.PointingHandCursor if kind == "out" else Qt.ArrowCursor)
         self.title.clicked.connect(self.clicked.emit)
         self.title.double_clicked.connect(self.rename_requested.emit)
+        self.name_badge = None
+        if name_badge:
+            self.name_badge = QLabel(name_badge)
+            self.name_badge.setAlignment(Qt.AlignCenter)
+            self.name_badge.setFixedWidth(px(12))
+            self.name_badge.setFont(font(SANS, 10, QFont.Bold))
+            self.name_badge.setStyleSheet(f"color:{CYAN.name()}")
         # channel settings (TotalMix's wrench): phase, level, 48V, ... where the device has them
         self.settings_btn = QToolButton()
         self.settings_btn.setText("⚙")
@@ -598,6 +610,8 @@ class Strip(QFrame):
         self.set_settings_active(False)
         title_row = QHBoxLayout()
         title_row.setSpacing(1)
+        if self.name_badge is not None:
+            title_row.addWidget(self.name_badge)
         title_row.addWidget(self.title, 1)
         title_row.addWidget(self.settings_btn)
         self.settings_btn.setVisible(show_settings)
@@ -630,12 +644,12 @@ class Strip(QFrame):
                                  tip="Solo in the current submix (solo-in-place)")
         btns.addWidget(self.solo)
         self.solo.setVisible(show_solo)
-        self.mute = small_button("M", "#2ad4ff", tip="Mute", width=w)
+        self.mute = small_button("M", MUTE.name(), tip="Mute", width=w)
         self._mute_style = self.mute.styleSheet()
         self._group_muted = 0
         btns.addWidget(self.mute)
         # an output's Cue: its submix plays on Main Out (TotalMix's Cue)
-        self.cue = small_button("Cue", SOLO.name(), "#0b0f1c", width=w,
+        self.cue = small_button("Cue", WARN.name(), "#0b0f1c", width=w,
                                 tip="Hear this output's submix on Main Out")
         btns.addWidget(self.cue)
         self.cue.setVisible(show_cue)
@@ -667,6 +681,9 @@ class Strip(QFrame):
         mid.setSpacing(1)
         mid.setContentsMargins(0, 0, 0, 0)
         self.fader = Fader()
+        self.fader.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.fader.customContextMenuRequested.connect(
+            lambda pos: self.context_requested.emit(self.fader.mapToGlobal(pos)))
         self.meter = Meter(len(channels))
         mid.addStretch()
         mid.addWidget(self.fader)
@@ -689,9 +706,11 @@ class Strip(QFrame):
         self.destination = QToolButton()
         self.destination.setFont(font(SANS, 9))
         self.destination.setCursor(Qt.PointingHandCursor)
+        self.destination.setToolTip("Choose the output this strip controls")
         self.destination.hide()
         lay.addWidget(self.destination)
         self._destination = None
+        self.fx_level_box = None
 
         self.fader.changed.connect(lambda db: self.value.setText(fmt_db(db)))
         self.fader.type_requested.connect(self.type_level)
@@ -700,6 +719,25 @@ class Strip(QFrame):
             b.toggled.connect(lambda _on: self.show_flags())
         self._set_title()
         self.set_selected(False)
+
+    def add_fx_level(self):
+        self.width_px = px(78)
+        self.setFixedWidth(self.width_px)
+        self.fx_level_box = QWidget()
+        layout = QVBoxLayout(self.fx_level_box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(px(2))
+        layout.addStretch()
+        self.fx_enable = small_button("FX", "#2ad4ff", width=24, tip="Enable FX send / return")
+        self.fx_fader = Fader(compact=True)
+        self.fx_fader.setFixedHeight(px(80))
+        self.fx_fader.setToolTip("FX send / return level")
+        self.fx_fader.type_requested.connect(self.type_fx_level)
+        layout.addWidget(self.fx_enable, 0, Qt.AlignHCenter)
+        layout.addWidget(self.fx_fader, 0, Qt.AlignHCenter)
+        layout.addStretch()
+        self._mid.addWidget(self.fx_level_box)
+        self._set_title()
 
     def set_destination(self, name, enabled):
         if self._destination == (name, enabled):
@@ -714,11 +752,24 @@ class Strip(QFrame):
         self.destination.setToolTip(f"Output: {name} · choose destinations and routing")
         self.destination.setAccessibleName(f"{self.name} output: {name}")
 
+    def type_fx_level(self):
+        def enter(text):
+            db = parse_db(text)
+            if db is None:
+                return False
+            self.fx_fader.move_to(db)
+
+        rect = QRect(self.fx_fader.mapTo(self, QPoint()), self.fx_fader.size())
+        rect.setLeft(max(0, rect.right() - px(52) + 1))
+        LevelEdit(self, rect, fmt_db(self.fx_fader.db()), enter, self.fx_fader)
+
     def _set_title(self):
         """Shorten a long (custom) name to fit the tag beside its icon; the tooltip has it in
         full."""
         with_settings = self._with_settings and not self.folded
         width = self.width_px - px(10) - (px(15) if with_settings else 0)
+        if self.name_badge is not None:
+            width -= self.name_badge.width() + 1
         if self.icon:
             width -= px(16)
         self.title.setText(QFontMetrics(self.title.font()).elidedText(self.name, Qt.ElideRight,
@@ -759,8 +810,8 @@ class Strip(QFrame):
             self._put_away = [w for w in (
                 self.settings_btn, self.pan, self.pan_text, self.solo, self.mute, self.cue,
                 self.stereo, self.eq_btn, self.dyn_btn, self.fader, self.value, self.peak,
-                self.destination)
-                if not w.isHidden()]
+                self.destination, self.fx_level_box)
+                if w is not None and not w.isHidden()]
         for w in self._put_away:
             w.setVisible(not on)
         self.meter.set_horizontal(on)
@@ -776,8 +827,7 @@ class Strip(QFrame):
             self.set_selected(self._selected)
 
     def show_flags(self):
-        """A folded strip shows what its buttons and readouts would: an amber edge while it is
-        soloed or cued, a red one once it clipped, a dimmed name while it is muted."""
+        """A folded strip shows solo or clipping in red, cue in amber and mute by a dimmed name."""
         flags = (self.solo.isChecked() or self.cue.isChecked(), self.mute.isChecked(),
                  self.clipped)
         if self.folded and flags != self._flags:
@@ -792,7 +842,7 @@ class Strip(QFrame):
             return
         self._group_muted = group
         self.mute.setStyleSheet(self._mute_style + (
-            "QToolButton:!checked{border-color:#2ad4ff;color:#2ad4ff}" if group else ""))
+            f"QToolButton:!checked{{border-color:{MUTE.name()};color:{MUTE.name()}}}" if group else ""))
         self.mute.setToolTip(f"Mute · muted in this submix by mute group {group}" if group
                              else "Mute")
 
@@ -888,7 +938,7 @@ class Strip(QFrame):
         tag = label_style(col, sel)
         if self.folded:
             if self.clipped or self.solo.isChecked() or self.cue.isChecked():
-                border = (RED if self.clipped else SOLO).name()
+                border = (RED if self.clipped or self.solo.isChecked() else WARN).name()
             if self.mute.isChecked() and not sel:
                 tag += f"color:{MUTED};"
         self._apply_icon(sel)
@@ -1005,7 +1055,7 @@ class Row(QWidget):
                 text = "folded · click a name to unfold" if self.strips else "folded"
             for word, color, strips in (
                     ("Solo", SOLO, [s for s in self.strips if s.solo.isChecked()]),
-                    ("Cue", SOLO, [s for s in self.strips if s.cue.isChecked()]),
+                    ("Cue", WARN, [s for s in self.strips if s.cue.isChecked()]),
                     ("Clip", RED, [s for s in self.strips if s.clipped])):
                 if strips:
                     names = ", ".join(html.escape(s.title.text()) for s in strips[:3])

@@ -91,7 +91,16 @@ if ! cmp -s packaging/70-rme-fireface.rules "$RULE"; then
     fi
 fi
 
-# --- engine services. Openface Mixer starts the selected engine when the app opens.
+# --- engine services. Restore selected Desktop Audio devices after replacing the engines.
+login_units=$(PYTHONPATH="$SHARE${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+from openface_mixer.config import load_state, state_file
+from openface_mixer.devices import DEVICES
+for dev in DEVICES.values():
+    if state_file(dev).exists():
+        state, _ = load_state(dev)
+        if state["desktop_playback"] or state["desktop_capture"]:
+            print(dev.service)
+')
 DIGIFACE=openface-mixer-engine.service
 units=$(
     {
@@ -116,6 +125,11 @@ rm -f "$UNIT_DIR"/default.target.wants/openface-mixer-engine*.service \
 # Also stops engines started without systemd. Process names are cut to 15 characters.
 pkill -u "$(id -u)" -x openface-mixer- 2>/dev/null || true
 systemctl --user daemon-reload
+while IFS= read -r unit; do
+    if [ -n "$unit" ]; then
+        systemctl --user enable --now "$unit"
+    fi
+done <<< "$login_units"
 
 echo
 echo "Installed. Launch 'Openface Mixer' from your app menu or run: $PREFIX/bin/openface-mixer"

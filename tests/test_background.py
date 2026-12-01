@@ -197,6 +197,32 @@ class EngineStartTest(WindowCase):
         self.start.assert_not_called()
         self.stop.assert_not_called()
 
+    def test_desktop_selections_control_login_startup(self):
+        w = self.w
+        old_play, old_capture = w.st["desktop_playback"], w.st["desktop_capture"]
+        self.addCleanup(w.st.__setitem__, "desktop_playback", old_play)
+        self.addCleanup(w.st.__setitem__, "desktop_capture", old_capture)
+        self.addCleanup(setattr, w, "_login_start", None)
+        w._login_start = None
+        with mock.patch.object(w.engine, "set_login_start", return_value=None) as login:
+            w.st["desktop_playback"], w.st["desktop_capture"] = [0], []
+            w.sync_sinks()
+            w.sync_sinks()
+            w.st["desktop_playback"], w.st["desktop_capture"] = [], [{"ch": 0, "stereo": False}]
+            w.sync_sinks()
+            w.st["desktop_capture"] = []
+            w.sync_sinks()
+        self.assertEqual(login.call_args_list, [mock.call(True), mock.call(False)])
+
+    def test_login_start_failure_is_visible(self):
+        w = self.w
+        self.addCleanup(setattr, w, "_login_start", None)
+        w._login_start = None
+        with mock.patch.object(w.engine, "set_login_start", return_value="login failed"), \
+                mock.patch.object(w, "notify") as notify:
+            w.sync_sinks()
+        notify.assert_called_once_with("login failed", stay=True)
+
     def test_an_older_engine_is_replaced_without_waiting(self):
         w = self.w
         with mock.patch.object(w.engine, "outdated", return_value=True):

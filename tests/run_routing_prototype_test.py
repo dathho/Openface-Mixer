@@ -77,7 +77,7 @@ def wait_for_engine_node(process, env, port_count):
         nodes = [
             obj for obj in objects
             if obj.get("type") == "PipeWire:Interface:Node"
-            and obj.get("info", {}).get("props", {}).get("node.name") == "ofm-routing-selftest"
+            and obj.get("info", {}).get("props", {}).get("node.name") == "ofm-mixer-selftest"
         ]
         if port_count == 0 and not nodes:
             return None
@@ -122,9 +122,9 @@ def hardware_link_serials(env):
         for obj in objects if obj.get("type") == "PipeWire:Interface:Link"
         for props in [obj.get("info", {}).get("props", {})]
         if (names.get(props.get("link.output.node"), "").startswith("alsa_input.ofmtest")
-            and names.get(props.get("link.input.node")) == "ofm-routing-selftest")
+            and names.get(props.get("link.input.node")) == "ofm-mixer-selftest")
         or (names.get(props.get("link.input.node"), "").startswith("alsa_output.ofmtest")
-            and names.get(props.get("link.output.node")) in ("ofm-routing-selftest", "ofm"))
+            and names.get(props.get("link.output.node")) in ("ofm-mixer-selftest", "ofm"))
     }
 
 
@@ -193,6 +193,15 @@ def check_desktop_capture(runtime, env, audio_tester, engine, stereo_gain, confi
                 log.flush()
                 log.seek(0)
                 raise RuntimeError(f"Private WirePlumber failed:\n{log.read()}")
+            routing = next(obj for obj in graph(managed_env)
+                           if obj.get("type") == "PipeWire:Interface:Node"
+                           and obj.get("info", {}).get("props", {}).get("node.name")
+                           == "ofm-mixer-selftest")
+            log.flush()
+            log.seek(0)
+            warning = f"no usable format found for node {routing['id']}"
+            if any(line.rstrip().endswith(warning) for line in log):
+                raise RuntimeError("WirePlumber tried to configure the DSP routing node")
             for target, channels, expected in (
                     ("test_input", 2, (0.125 * stereo_gain, 0.25 * stereo_gain)),
                     ("test_mono", 1, (0.03125,))):
@@ -291,8 +300,8 @@ def main():
         config.parent.mkdir(parents=True)
         config.write_text(
             "sink-unlinked test_play 0 1 4 5 -1 -1 ofm:Main\n"
-            "source test_input 2 3 6 7 -1 -1 ofm:Input\n"
-            "source test_mono 2 -1 6 -1 -1 -1 ofm:Mono\n"
+            "source test_input 2 3 6 7 -1 -1 ofm:Test Device Input AN 1/2\n"
+            "source test_mono 2 -1 6 -1 -1 -1 ofm:Test Device Input AN 9\n"
         )
         (config.parent / "capture-levels.conf").write_text(
             "test_input 0 0.5\ntest_mono 1 0.25\n"

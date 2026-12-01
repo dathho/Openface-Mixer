@@ -24,6 +24,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -301,8 +302,13 @@ static int capture_level_slot(const struct data *d, const char *name)
 {
 	if (d->capture_levels_bad)
 		return -2;
+	char legacy_name[64];
+	int legacy_len = strncmp(name, "ofm_", 4) == 0 ?
+		snprintf(legacy_name, sizeof(legacy_name), "openface_mixer%s", name + 3) : -1;
 	for (unsigned int i = 0; i < d->n_capture_levels; i++)
-		if (strcmp(d->capture_levels[i].name, name) == 0)
+		if (strcmp(d->capture_levels[i].name, name) == 0 ||
+		    (legacy_len > 0 && (size_t)legacy_len < sizeof(legacy_name) &&
+		     strcmp(d->capture_levels[i].name, legacy_name) == 0))
 			return (int)d->capture_levels[i].slot;
 	return -1;
 }
@@ -500,7 +506,7 @@ static void make_link(struct data *d, struct obj *op, struct obj *ip)
 
 /* The interface's playback node (source false) or capture node (source true), if PipeWire has
  * it: found by the node name's prefix ("alsa_output.usb-RME_Digiface_USB", capture
- * "alsa_input.usb-RME_Digiface_USB") or by ALSA card name. */
+ * "alsa_input.usb-RME_Digiface_USB") or by the card name advertised on the node. */
 static struct obj *device_node(struct data *d, bool source)
 {
 	const char *prefix = d->be->out_node ? d->be->out_node(d->hw) : d->be->out_node_prefix;
@@ -558,7 +564,7 @@ static int node_ports(struct data *d, const struct pw_node *n, struct obj *from[
 		dev = device_node(d, true);
 		if (!dev)
 			return 0;
-		snprintf(name, sizeof(name), "ofm-routing-%s", d->be->key);
+		snprintf(name, sizeof(name), "ofm-mixer-%s", d->be->key);
 		struct obj *routing_node = node_by_prefix(d, name, 1);
 		if (!routing_node)
 			return 0;
@@ -631,14 +637,14 @@ static void routing_link(struct data *d)
 	if (!r)
 		return;
 	char name[96];
-	snprintf(name, sizeof(name), "ofm-routing-%s", d->be->key);
+	snprintf(name, sizeof(name), "ofm-mixer-%s", d->be->key);
 	struct obj *node = node_by_prefix(d, name, 1);
 	if (!node)
 		return;
 	struct obj *capture_device = device_node(d, true);
 	struct obj *playback_device = device_node(d, false);
 	for (unsigned int i = 0; i < r->plan.count; i++) {
-		const struct routing_channel *c = &r->plan.channels[i];
+		struct routing_channel *c = &r->plan.channels[i];
 		int ch = c->pcm[d->speed];
 		struct obj *dev = c->capture ? capture_device : playback_device;
 		if (!dev || ch < 0)
@@ -674,7 +680,7 @@ static void desktop_hardware_status(struct data *d)
 	struct routing *r = d->routing;
 	if (d->core && r) {
 		char name[96];
-		snprintf(name, sizeof(name), "ofm-routing-%s", d->be->key);
+		snprintf(name, sizeof(name), "ofm-mixer-%s", d->be->key);
 		struct obj *routing = node_by_prefix(d, name, 1);
 		struct obj *sink = node_by_prefix(d, "ofm", 1);
 		struct obj *out = device_node(d, false);
@@ -787,8 +793,11 @@ static void registry_global(void *data, uint32_t id, uint32_t permissions,
 		if ((v = spa_dict_lookup(props, PW_KEY_NODE_NAME)) == NULL)
 			return;
 		snprintf(o.name, sizeof(o.name), "%s", v);
+		/* ALSA card properties may be present only in node info, not registry globals.
+		 * WirePlumber normally publishes the card name as node.nick in the registry. */
 		if ((v = spa_dict_lookup(props, "alsa.card_name")) != NULL ||
-		    (v = spa_dict_lookup(props, "api.alsa.card.name")) != NULL)
+		    (v = spa_dict_lookup(props, "api.alsa.card.name")) != NULL ||
+		    (v = spa_dict_lookup(props, PW_KEY_NODE_NICK)) != NULL)
 			snprintf(o.card, sizeof(o.card), "%s", v);
 	} else if (strcmp(type, PW_TYPE_INTERFACE_Port) == 0) {
 		o.type = 2;
@@ -910,6 +919,27 @@ static int nodes_parse_entries(char *text, struct pw_node_cfg *cfg, int max)
 	return n;
 }
 
+static int desktop_channel_name(char *port, const char *label, unsigned int side)
+{
+	const char *pair = strrchr(label, ' ');
+	if (pair && pair[1] >= '0' && pair[1] <= '9') {
+		char *slash, *end;
+		errno = 0;
+		long first = strtol(pair + 1, &slash, 10);
+		if (!errno && slash != pair + 1 && *slash == '/' &&
+		    slash[1] >= '0' && slash[1] <= '9') {
+			errno = 0;
+			long second = strtol(slash + 1, &end, 10);
+			if (!errno && end != slash + 1 && *end == '\0' && first < LONG_MAX &&
+			    first > 0 && second == first + 1)
+				return snprintf(port, MAX_CHANNEL_NAME, "%.*s %ld/audio_in %u",
+						(int)(pair - label), label, side ? second : first,
+						side + 1);
+		}
+	}
+	return snprintf(port, MAX_CHANNEL_NAME, "%s/audio_in %u", label, side + 1);
+}
+
 /* Selected output pairs share one desktop Audio/Sink node with named channels. */
 static int nodes_parse(char *text, struct pw_node_cfg *cfg, int max)
 {
@@ -933,8 +963,8 @@ static int nodes_parse(char *text, struct pw_node_cfg *cfg, int max)
 				return -1;
 			for (int side = 0; side < 2; side++) {
 				char *port = desktop.channel_names[pairs * 2 + side];
-				if (snprintf(port, MAX_CHANNEL_NAME, "%s/audio_in %d", label,
-					     side + 1) >= MAX_CHANNEL_NAME)
+				if (desktop_channel_name(port, label, (unsigned int)side) >=
+				    MAX_CHANNEL_NAME)
 					return -1;
 				for (int mode = 0; mode < 3; mode++)
 					desktop.desktop_chan[mode][pairs * 2 + side] =
@@ -1121,6 +1151,42 @@ static const char *desktop_channel_position(unsigned int channels, unsigned int 
 	return channel < sizeof(extended) / sizeof(extended[0]) ? extended[channel] : NULL;
 }
 
+static int playback_port_name(const struct pw_node_cfg *cfg, unsigned int channel,
+			      const char *kind, char *name, size_t size)
+{
+	const char *channel_name = cfg->channel_names[channel];
+	const char *position = desktop_channel_position(cfg->n_channels, channel);
+	char suffix[32], aux[16];
+	int pcm = cfg->desktop_chan[0][channel];
+	snprintf(suffix, sizeof(suffix), "/audio_in %u", channel % 2 + 1);
+	size_t channel_name_len = strlen(channel_name), suffix_len = strlen(suffix);
+
+	if (channel_name_len <= suffix_len ||
+	    strcmp(channel_name + channel_name_len - suffix_len, suffix) != 0 ||
+	    pcm < 0)
+		return -1;
+	if (!position) {
+		snprintf(aux, sizeof(aux), "AUX%u", channel - 22);
+		position = aux;
+	}
+	int written = snprintf(name, size, "ofm:%s/%.*s %d:%s", kind,
+			       (int)(channel_name_len - suffix_len), channel_name,
+			       pcm + 1, position);
+	return written >= 0 && (size_t)written < size ? 0 : -1;
+}
+
+static const char *capture_port_label(const struct data *d, const struct pw_node_cfg *cfg)
+{
+	const char *label = strncmp(cfg->desc, "ofm:", 4) == 0 ? cfg->desc + 4 : cfg->desc;
+	char prefix[128];
+	int len = snprintf(prefix, sizeof(prefix), "%s Input ", d->be->name);
+
+	if (len > 0 && (size_t)len < sizeof(prefix) &&
+	    strncmp(label, prefix, (size_t)len) == 0)
+		label += len;
+	return label;
+}
+
 static int node_args(const struct data *d, const struct pw_node *n, char *args, size_t len)
 {
 	const struct pw_node_cfg *c = &n->cfg;
@@ -1224,20 +1290,21 @@ static int routing_plan_make(const struct data *d, struct routing_plan *plan)
 			int in, out;
 			if (c->capture) {
 				snprintf(c->source_name, sizeof(c->source_name), "%s", cfg->name);
-				const char *label = strncmp(cfg->desc, "ofm:", 4) == 0 ?
-					cfg->desc + 4 : cfg->desc;
+				const char *label = capture_port_label(d, cfg);
+				const char *position = channels == 1 ? "MONO" :
+					(i == 0 ? "FL" : "FR");
 				in = snprintf(c->input, sizeof(c->input),
-					      "ofm:hardware_capture/%s/%u#%u", label, i + 1,
-					      plan->count);
+					      "ofm:hardware_capture/%s:%s", label, position);
 				out = snprintf(c->output, sizeof(c->output),
-					       "ofm:capture/%s/%u#%u", label, i + 1,
-					       plan->count);
+					       "ofm:capture/%s:%s", label, position);
 			} else {
-				in = snprintf(c->input, sizeof(c->input),
-					      "ofm:playback/%s#%u", cfg->channel_names[i], i + 1);
-				out = snprintf(c->output, sizeof(c->output),
-					       "ofm:hardware_playback/%s#%u",
-					       cfg->channel_names[i], i + 1);
+				if (playback_port_name(cfg, i, "playback", c->input,
+						       sizeof(c->input)) < 0 ||
+				    playback_port_name(cfg, i, "hardware_playback", c->output,
+						       sizeof(c->output)) < 0)
+					return -1;
+				in = (int)strlen(c->input);
+				out = (int)strlen(c->output);
 			}
 			if (in < 0 || (size_t)in >= sizeof(c->input) ||
 			    out < 0 || (size_t)out >= sizeof(c->output))
@@ -1326,7 +1393,7 @@ static bool routing_remap_sources(struct data *d, const struct routing_plan *pla
 			return false;
 	}
 	char name[96];
-	snprintf(name, sizeof(name), "ofm-routing-%s", d->be->key);
+	snprintf(name, sizeof(name), "ofm-mixer-%s", d->be->key);
 	struct obj *node = node_by_prefix(d, name, 1);
 	struct obj *device = device_node(d, true);
 	for (unsigned int i = 0; i < plan->count; i++) {
@@ -1375,12 +1442,14 @@ static void routing_sync(struct data *d)
 	r->plan = plan;
 	r->shm = d->shm;
 	char name[96], description[160];
-	snprintf(name, sizeof(name), "ofm-routing-%s", d->be->key);
-	snprintf(description, sizeof(description), "Openface Mixer Routing (%s)", d->be->name);
+	snprintf(name, sizeof(name), "ofm-mixer-%s", d->be->key);
+	snprintf(description, sizeof(description), "Openface Mixer (%s)", d->be->name);
+	/* This DSP-port filter is linked explicitly, not an audio adapter for WirePlumber. */
 	struct pw_properties *props = pw_properties_new(PW_KEY_NODE_NAME, name,
 			PW_KEY_NODE_DESCRIPTION, description, PW_KEY_MEDIA_CLASS, "Audio/Duplex",
 			PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Duplex",
-			PW_KEY_MEDIA_ROLE, "DSP", PW_KEY_NODE_AUTOCONNECT, "false", NULL);
+			PW_KEY_MEDIA_ROLE, "DSP", PW_KEY_NODE_AUTOCONNECT, "false",
+			"wireplumber.is-virtual", "true", NULL);
 	if (!props) {
 		fprintf(stderr, "openface-mixer: cannot allocate routing properties\n");
 		free(r);

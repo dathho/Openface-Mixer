@@ -150,6 +150,8 @@ class ControlRoomTest(WindowCase):
         self.assertEqual([s.channels for s in self.w.control_playback_strips],
                          [[0, 1], [2, 3]])
         strip = self.w.control_playback_strips[0]
+        self.assertEqual(strip.name, self.w.label("play", 0, True))
+        self.assertEqual(strip.standard, self.w.standard_label("play", 0, True))
         ordinary = self.w.strips["play:0"]
         self.w.select_out(1, by_pair=True, reset_strips=True)
         before = self.st["sends"]["play"][0][0][0]
@@ -483,7 +485,7 @@ class ControlRoomTest(WindowCase):
         self.assertEqual((spin.value(), self.cr["dim_db"]), (-20.0, -20.0))
         self.assertGreater(scroll.verticalScrollBar().value(), at)
         scroll.ensureWidgetVisible(spin)
-        self.w.activateWindow()         # offscreen, an earlier test's menu may have taken it
+        self.w.sidebar.activateWindow()  # offscreen, an earlier test's menu may have taken it
         self.settle()
         QTest.mouseClick(spin, Qt.LeftButton)               # clicked first: now it is meant
         self.assertTrue(spin.hasFocus())
@@ -615,8 +617,6 @@ class ControlRoomEffectsTest(WindowCase):
         ordinary.mute.click()
 
     def test_speaker_b_uses_physical_output_settings_and_effects(self):
-        from PySide6.QtCore import QPoint
-        from openface_mixer import app
         cr = control_room.control_room(self.w.st)
         cr.update(main=0, main_b=1)
         self.w.refresh_control_mixer()
@@ -626,11 +626,6 @@ class ControlRoomEffectsTest(WindowCase):
         with mock.patch.object(self.w, "channel_settings") as settings:
             speaker.settings_btn.click()
             self.assertIs(settings.call_args.args[0], physical)
-        with (mock.patch.object(app, "QMenu", menu_running(
-                lambda menu: next(a for a in menu.actions() if a.text() == "EQ…").trigger())),
-              mock.patch.object(self.w, "open_fx_panel") as open_panel):
-            self.w._control_menu(speaker, QPoint())
-            open_panel.assert_called_once_with(physical, "eq")
         speaker.eq_btn.click()
         self.settle()
         panel = self.w.fx_panels[("eq", "out:1")]

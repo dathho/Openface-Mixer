@@ -192,14 +192,14 @@ class SharedMemoryTest(unittest.TestCase):
 
 
 class ServiceTest(unittest.TestCase):
-    """The app starts the engine on demand; no login enablement is performed."""
+    """The app starts engines on demand and configures per-device login startup."""
 
     def run_recorded(self, call):
         calls = []
 
         def run(cmd, **_kw):
             calls.append(cmd)
-            return mock.Mock(returncode=0)
+            return mock.Mock(returncode=0, stdout="enabled\n", stderr="")
         with mock.patch.object(engine.subprocess, "run", run):
             call()
         return [c[2:] for c in calls if c[:2] == ["systemctl", "--user"]]
@@ -210,6 +210,38 @@ class ServiceTest(unittest.TestCase):
             e = engine.Engine(DEVICES[key])
             with mock.patch.object(e, "checkout_binary", return_value=None):
                 self.assertEqual(self.run_recorded(e.start), [["cat", unit], ["start", unit]])
+
+    def test_login_start_enables_and_disables_without_stopping(self):
+        for key in ("digiface", "ff802"):
+            e = engine.Engine(DEVICES[key])
+            self.assertEqual(self.run_recorded(lambda: e.set_login_start(True)),
+                             [["cat", e.dev.service], ["enable", e.dev.service],
+                              ["is-enabled", e.dev.service]])
+            self.assertEqual(self.run_recorded(lambda: e.set_login_start(False)),
+                             [["cat", e.dev.service], ["disable", e.dev.service]])
+
+    def test_login_start_reports_missing_service_and_failures(self):
+        e = engine.Engine(DEVICES["digiface"])
+        with mock.patch.object(e, "has_service", return_value=False):
+            self.assertIn("will not start at login", e.set_login_start(True))
+            self.assertIsNone(e.set_login_start(False))
+        with mock.patch.object(e, "has_service", return_value=True), \
+                mock.patch.object(engine.subprocess, "run",
+                                  return_value=mock.Mock(returncode=1, stderr="access denied")):
+            self.assertIn("access denied", e.set_login_start(True))
+        with mock.patch.object(e, "has_service", side_effect=FileNotFoundError("systemctl")):
+            self.assertIn("systemctl", e.set_login_start(True))
+
+    def test_login_start_reports_static_and_runtime_only_services(self):
+        e = engine.Engine(DEVICES["ufxfw"])
+        for state in ("static", "enabled-runtime"):
+            with self.subTest(state=state), \
+                    mock.patch.object(e, "has_service", return_value=True), \
+                    mock.patch.object(engine.subprocess, "run", side_effect=[
+                        mock.Mock(returncode=0, stderr=""),
+                        mock.Mock(returncode=0, stdout=state + "\n", stderr=""),
+                    ]):
+                self.assertIn("will not start at login", e.set_login_start(True))
 
     def test_checkout_starts_its_built_engine_instead_of_an_installed_service(self):
         e = engine.Engine(DEVICES["ufxfw"])

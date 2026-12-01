@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from openface_mixer.devices import DIGIFACE_USB_PIDS, RME_USB_VENDOR, usb_devices
 
@@ -158,7 +159,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual("sudo rm" in out, bool(rules))      # they are root's: it says how
 
     def test_update_stops_and_disables_running_engines(self):
-        """Updating never starts engines; the app starts one on demand next time."""
+        """Without Desktop Audio selections, updating leaves engines stopped."""
         mix = self.config / "openface-mixer" / "state.json"
         mix.parent.mkdir(parents=True)
         mix.write_text("{}")
@@ -174,7 +175,7 @@ class InstallTest(unittest.TestCase):
 
     def test_update_switches_off_a_digiface_engine_nobody_used(self):
         """Older installs enabled the Digiface engine for everyone. With no Digiface connected
-        and no Digiface mix ever saved, the update switches it off and leaves the rest."""
+        and no Desktop Audio selections, the update switches it off."""
         if digiface_connected():
             self.skipTest("a Digiface is connected")
         other = self.config / "openface-mixer" / "ff802" / "state.json"
@@ -187,7 +188,7 @@ class InstallTest(unittest.TestCase):
         self.assertFalse([c for c in calls if " enable " in c or " restart " in c])
 
     def test_update_removes_login_service_wants(self):
-        """An update removes old systemd login wants and does not re-enable the engines."""
+        """An update removes old login wants when no Desktop Audio ports are selected."""
         mix = self.config / "openface-mixer" / "state.json"
         mix.parent.mkdir(parents=True)
         mix.write_text("{}")
@@ -201,7 +202,7 @@ class InstallTest(unittest.TestCase):
                           or "reenable" in c])
         self.assertFalse(any((wants / unit).exists() for unit in (DIGIFACE, FF802)))
         units = (self.config / "systemd" / "user" / "openface-mixer-engine.service").read_text()
-        self.assertNotIn("WantedBy=", units)
+        self.assertIn("WantedBy=default.target", units)
         self.assertIn("\nAfter=pipewire.service wireplumber.service\n", units)
         self.assertNotIn("Requires=", units)
         self.assertNotIn("\nWants=", units)
@@ -217,6 +218,21 @@ class InstallTest(unittest.TestCase):
         self.assertIn(f"systemctl --user disable --now {DIGIFACE}", calls)
         self.assertFalse([c for c in calls if " enable " in c or " restart " in c
                           or "reenable" in c])
+
+    def test_update_restores_services_for_saved_desktop_selections(self):
+        from openface_mixer import config
+        from openface_mixer.devices import DEVICES
+        with mock.patch.object(config, "CONFIG_DIR", self.config / "openface-mixer"):
+            for key, selection in (("digiface", {"desktop_playback": [0]}),
+                                   ("ff802", {"desktop_capture": [{"ch": 0, "stereo": False}]})):
+                dev = DEVICES[key]
+                state, _ = config.load_state(dev)
+                state.update(selection)
+                config.save_state(state, dev)
+                config.save_sinks(state, dev)
+        _, calls = self.run_script("install.sh")
+        for unit in (DIGIFACE, FF802):
+            self.assertIn(f"systemctl --user enable --now {unit}", calls)
 
 
 if __name__ == "__main__":

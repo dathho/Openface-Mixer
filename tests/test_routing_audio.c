@@ -175,8 +175,8 @@ static int set_capture_source(const char *path, int remapped)
 	}
 	int result = fprintf(f,
 		"sink-unlinked test_play 0 1 4 5 -1 -1 ofm:Main\n"
-		"source test_input %d %d 6 7 -1 -1 ofm:Input\n"
-		"source test_mono 2 -1 6 -1 -1 -1 ofm:Mono\n",
+		"source test_input %d %d 6 7 -1 -1 ofm:Test Device Input AN 1/2\n"
+		"source test_mono 2 -1 6 -1 -1 -1 ofm:Test Device Input AN 9\n",
 		remapped ? 6 : 2, remapped ? 7 : 3);
 	if (fclose(f) != 0 || result < 0) {
 		perror("Cannot save test routing configuration");
@@ -227,10 +227,12 @@ int main(int argc, char **argv)
 	for (int ch = 0; ch < CHANNELS; ch++) {
 		char capture_name[160], playback_name[160];
 		snprintf(capture_name, sizeof(capture_name),
-			 "Openface Mixer Routing (Routing test):ofm:capture/Input/%d#%d", ch + 1, ch + 3);
+			 "Openface Mixer (Test Device):ofm:capture/AN 1/2:%s",
+			 ch ? "FR" : "FL");
 		snprintf(playback_name, sizeof(playback_name),
-			 "Openface Mixer Routing (Routing test):ofm:playback/Main/audio_in %d#%d",
-			 ch + 1, ch + 1);
+			 "Openface Mixer (Test Device):ofm:playback/Main %d:%s",
+			 ch + 1,
+			 ch ? "FR" : "FL");
 		int ready = 0;
 		for (int i = 0; i < 100; i++) {
 			if (jack_port_by_name(app, capture_name) && jack_port_by_name(app, playback_name)) {
@@ -251,7 +253,7 @@ int main(int argc, char **argv)
 			goto done;
 		}
 	}
-	const char *mono_name = "Openface Mixer Routing (Routing test):ofm:capture/Mono/1#5";
+	const char *mono_name = "Openface Mixer (Test Device):ofm:capture/AN 9:MONO";
 	if (jack_connect(app, mono_name, jack_port_name(t.app_mono))) {
 		fprintf(stderr, "Cannot connect independent mono capture\n");
 		goto done;
@@ -310,10 +312,12 @@ int main(int argc, char **argv)
 	for (int ch = 0; ch < CHANNELS; ch++) {
 		char capture_name[160], playback_name[160];
 		snprintf(capture_name, sizeof(capture_name),
-			 "Openface Mixer Routing (Routing test):ofm:capture/Input/%d#%d", ch + 1, ch + 3);
+			 "Openface Mixer (Test Device):ofm:capture/AN 1/2:%s",
+			 ch ? "FR" : "FL");
 		snprintf(playback_name, sizeof(playback_name),
-			 "Openface Mixer Routing (Routing test):ofm:playback/Main/audio_in %d#%d",
-			 ch + 1, ch + 1);
+			 "Openface Mixer (Test Device):ofm:playback/Main %d:%s",
+			 ch + 1,
+			 ch ? "FR" : "FL");
 		if (!jack_port_connected_to(t.app_in[ch], capture_name) ||
 		    !jack_port_connected_to(t.app_out[ch], playback_name)) {
 			fprintf(stderr, "Remapping disconnected application channel %d\n", ch + 1);

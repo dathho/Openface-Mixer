@@ -20,6 +20,8 @@ def damaged_mixes():
 
     for key in m.MIX_KEYS:
         for value in ("x", 7, None, [1], {"a": 1}):
+            if key in ("input_width", "play_width") and value == [1]:
+                continue
             yield f"{key} is {value!r}", mix(lambda mx: mx.update({key: value}))
     for key in ("stereo", "mute", "sends"):
         for kind in ("in", "play"):
@@ -45,17 +47,46 @@ def damaged_mixes():
                      {"in:0": dict(kept, sends=["x"])}, {"in:0": dict(kept, sends=[[["x", 0]]])},
                      {"in:0": {k: v for k, v in kept.items() if k != "sends"}}):
         yield f"unlinked is {unlinked!r:.60}", mix(lambda mx: mx.update(unlinked=unlinked))
-    for mirror in ({"out:0": 0}, {"out:0": 1, "out:1": 2}, {"in:0": 1}, {"out:0": m.N_PAIRS},
-                   {f"out:{m.N_PAIRS}": 0}, {"out:0": "1"}, {"out:0": True}, {"out:0": None}, {7: 1}):
+    for mirror in ({"out:0": 0}, {"out:0": 1, "out:1": 2}, {"in:0": 1},
+                   {"out:0": m.N_PAIRS}, {f"out:{m.N_PAIRS}": 0}, {"out:0": "1"},
+                   {"out:0": True}, {"out:0": None}, {7: 1}):
         yield f"mirror is {mirror!r}", mix(lambda mx: mx.update(mirror=mirror))
     for group in ("x", None, {"on": True}, {"sends": []}, {"on": "x", "sends": []},
                   {"on": False, "sends": "x"}, {"on": False, "sends": [["in:0"]]},
-                  {"on": False, "sends": [["out:0", 1]]}, {"on": False, "sends": [["in:0", m.N_PAIRS]]},
-                  {"on": False, "sends": [["in:99", 0]]}, {"on": False, "sends": [["in:0", True]]},
+                  {"on": False, "sends": [["out:0", 1]]},
+                  {"on": False, "sends": [["in:0", m.N_PAIRS]]},
+                  {"on": False, "sends": [["in:99", 0]]},
+                  {"on": False, "sends": [[f"in:{m.N_IN}", 0]]},
+                  {"on": False, "sends": [["in:0", True]]},
                   {"on": False, "sends": ["in:0"]}):
         yield f"a mute group is {group!r}", mix(lambda mx: mx["mute_groups"].__setitem__(2, group))
     for groups in ({"out:0": 1}, {"in:0": 5}, {"in:0": "x"}, {"in:0": 0}, {"bogus": 1}):
         yield f"solo groups are {groups!r}", mix(lambda mx: mx.update(solo_groups=groups))
+
+
+class IndividualSubmixTest(unittest.TestCase):
+    def test_group_and_trim_follow_each_strips_selected_submix(self):
+        st = m.default_state(selected=0)
+        st["strip_submix"] = {"in:0": 1, "in:1": 2}
+        st["groups"] = {"in:0": 1, "in:1": 1}
+        st["sends"]["in"][0][0][0] = -20.0
+        st["sends"]["in"][0][1][0] = -10.0
+        st["sends"]["in"][1][2][0] = -30.0
+        m.set_strip_db(st, "in:0", -5.0)
+        m.group_follow(st, "in:0", -10.0, -5.0)
+        self.assertEqual(st["sends"]["in"][1][2][0], -25.0)
+        m.trim_sends(st, "in:0", -10.0, -5.0)
+        self.assertEqual(st["sends"]["in"][0][0][0], -15.0)
+        self.assertEqual(st["sends"]["in"][0][1][0], -5.0)
+
+    def test_damaged_saved_selections_and_levels_are_ignored(self):
+        st = m.default_state()
+        st["strip_submix"] = {"in:0": 1, "out:0": 2, "play:0": True, "in:1": m.N_PAIRS}
+        st["send_levels"] = {"in:0": {"1": -12.0, "9" * 5000: 0.0, "2": float("nan")},
+                             "out:0": {"1": 0.0}}
+        st = m.upgrade_state(st)
+        self.assertEqual(st["strip_submix"], {"in:0": 1})
+        self.assertEqual(st["send_levels"], {"in:0": {"1": -12.0}})
 
 
 class TaperTest(unittest.TestCase):
@@ -117,6 +148,63 @@ class MatrixTest(unittest.TestCase):
         g = m.compute_matrix(st)
         self.assertEqual((gain(g, 0, 0), gain(g, 1, 0)), (1.0, 0.0))
         self.assertEqual((gain(g, 0, 1), gain(g, 1, 1)), (0.0, 1.0))
+
+    def test_input_width_routing_and_silencing(self):
+        st = m.default_state(selected=0)
+        st["stereo"]["in"][0] = True
+        st["sends"]["in"][0][0] = [0.0, 0.5]
+        st["sends"]["in"][1][0] = [0.0, 0.5]
+        st["mirror"]["out:1"] = 0
+        for width, expected in ((1.0, (0.5, 0, 0, 1)), (0.0, (0.25, 0.5, 0.25, 0.5)),
+                                (-1.0, (0, 1, 0.5, 0))):
+            st["input_width"][0] = width
+            g = m.compute_matrix(st, input_width=True)
+            self.assertEqual(tuple(gain(g, o, c) for c in (0, 1) for o in (0, 1)), expected)
+            self.assertEqual(tuple(gain(g, o, c) for c in (0, 1) for o in (2, 3)), expected)
+        self.assertEqual(gain(m.compute_matrix(st), 0, 0), 0.5)
+        st["mute"]["in"][0] = True
+        self.assertEqual(gain(m.compute_matrix(st, input_width=True), 1, 0), 0)
+        st["mute"]["in"][0] = False
+        st["solo"]["in"][0] = True
+        self.assertEqual(gain(m.compute_matrix(st, input_width=True), 0, 1), 0)
+        st["solo"]["in"][0] = False
+        st["mute_groups"][0] = {"on": True, "sends": [["in:0", 0]]}
+        self.assertEqual(gain(m.compute_matrix(st, input_width=True), 1, 0), 0)
+        st["stereo"]["in"][0] = False
+        st["mute_groups"][0]["on"] = False
+        self.assertAlmostEqual(gain(m.compute_matrix(st, input_width=True), 0, 0),
+                               math.cos(3 * math.pi / 8), places=6)
+
+    def test_input_width_mix_validation_and_legacy_recall(self):
+        st = m.default_state()
+        st["input_width"][0] = 0.25
+        mix = m.extract_mix(st)
+        self.assertEqual(m.apply_mix(m.default_state(), mix)["input_width"][0], 0.25)
+        self.assertEqual(m.upgrade_state(json.loads(json.dumps(st)))["input_width"][0], 0.25)
+        del mix["input_width"]
+        m.apply_mix(st, mix)
+        self.assertEqual(st["input_width"][0], 1.0)
+        for invalid in ("x", True, float("nan")):
+            with self.assertRaises(ValueError):
+                m.checked_mix({"input_width": [invalid]})
+        self.assertEqual(m.checked_mix({"input_width": [2, -2]})["input_width"][:3],
+                         [1.0, -1.0, 1.0])
+
+    def test_playback_width_and_legacy_mix(self):
+        st = m.default_state()
+        st["play_width"][0] = 0.0
+        g = m.compute_matrix(st, playback_width=True)
+        self.assertEqual(tuple(gain(g, o, m.N_IN + c) for c in (0, 1) for o in (0, 1)),
+                         (0.5, 0.5, 0.5, 0.5))
+        st["play_width"][0] = -1.0
+        g = m.compute_matrix(st, playback_width=True)
+        self.assertEqual(tuple(gain(g, o, m.N_IN + c) for c in (0, 1) for o in (0, 1)),
+                         (0, 1, 1, 0))
+        self.assertEqual(gain(m.compute_matrix(st), 0, m.N_IN), 1.0)
+        mix = m.extract_mix(st)
+        del mix["play_width"]
+        m.apply_mix(st, mix)
+        self.assertEqual(st["play_width"][0], 1.0)
 
     def test_source_mute(self):
         st = m.default_state()
@@ -496,8 +584,8 @@ class CheckedMixTest(unittest.TestCase):
     def test_strip_keys(self):
         for key in ("in:0", "in:93", "play:93", "out:46"):
             self.assertTrue(m.valid_key(key), key)
-        for key in (f"in:{m.N_IN}", f"out:{m.N_PAIRS}", "in:-1", "in:", "in", "bus:1", "in:1:2", "in:x", "in: 1",
-                    7, None, ["in:0"]):
+        for key in (f"in:{m.N_IN}", f"out:{m.N_PAIRS}", "in:-1", "in:", "in", "bus:1",
+                    "in:1:2", "in:x", "in: 1", 7, None, ["in:0"]):
             self.assertFalse(m.valid_key(key), key)
 
 

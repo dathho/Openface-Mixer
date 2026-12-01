@@ -11,8 +11,8 @@ engine/                 C engine that drives the interface's DSP mixer. Builds t
   backend.h             what a device backend provides (open, status, sync, meters)
   backend_digiface.c    the Digiface backend, on top of digiface_usb.c
   digiface_usb.c        libusb: mixer nodes, output faders, status, level meters
-  fireface_fw.c         Fireface 802, 800 and 400 backends: FireWire transactions for mixer, settings, meters
-  fireface_usb.c        Fireface 802 and UCX II over USB (Class Compliant): SysEx through the ALSA sequencer
+  fireface_fw.c         Fireface 802/UFX, 800 and 400 backends: FireWire transactions for mixer, settings, meters
+  fireface_usb.c        Fireface 802, UCX II and UFX models over USB (Class Compliant): SysEx through the ALSA sequencer
   hdspe.c               HDSPe RayDAT/AIO/AIO Pro/AES backend: snd-hdspm/snd-hdspe Mixer control and meters
   shm_layout.h          shared-memory contract between engine and GUI. Keep in sync with engine.py
 openface_mixer/         Python GUI package (run with `python3 -m openface_mixer`)
@@ -28,6 +28,7 @@ openface_mixer/         Python GUI package (run with `python3 -m openface_mixer`
   fireface800.py        Fireface 800 channel layout, configuration and status words (no Qt)
   fireface400.py        Fireface 400 differences from the 800 (no Qt)
   ucx2.py               Fireface UCX II differences from the 802 over USB (no Qt)
+  ufx.py, ufx2.py       Fireface UFX USB/FireWire and UFX II USB channel/settings mappings (no Qt)
   hdspe.py              HDSPe card models and their ALSA settings controls (no Qt)
   fx.py                 TotalMix FX effects (802, UCX II): model, defaults and DSP commands (no Qt)
   fx_panels.py          the EQ, Dynamics, Room EQ and Reverb / Echo panels

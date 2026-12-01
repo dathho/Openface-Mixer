@@ -28,24 +28,6 @@ class ControlRoomTest(unittest.TestCase):
         self.assertEqual(list(og), list(m.compute_out_gains(st)))
         self.assertIn("control_room", st)
 
-    def test_unassigned_main_preserves_outputs_and_phones(self):
-        st = mixed()
-        room = cr.control_room(st)
-        room.update(main=cr.NO_PAIR, main_b=1, speaker_b=True, dim=True, mono=True, ext_in=True)
-        g, og = cr.apply(st, m.compute_matrix(st), m.compute_out_gains(st), cue=2)
-        self.assertEqual(list(g), list(m.compute_matrix(st)))
-        self.assertEqual(list(og), list(m.compute_out_gains(st)))
-        self.assertFalse(cr.has_speaker_b(st))
-        self.assertTrue(cr.toggle(st, "dim"))
-        self.assertTrue(room["dim"])
-        before = [o["gain"] for o in st["out"]]
-        self.assertEqual(cr.step_volume(st, 1), (cr.NO_PAIR, m.NEG_INF))
-        self.assertEqual([o["gain"] for o in st["out"]], before)
-        room.update(phones=[3], encoder="phones", talkback=True, talkback_src=7)
-        self.assertEqual(cr.step_volume(st, -2)[0], 3)
-        g, _ = run(st)
-        self.assertEqual(gain(g, 6, 7), 1.0)
-
     def test_dim_lowers_main_master(self):
         st = mixed()
         cr.toggle(st, "dim")
@@ -96,6 +78,24 @@ class ControlRoomTest(unittest.TestCase):
         g, og = run(st)
         self.assertEqual(list(g), list(m.compute_matrix(st)))
         self.assertEqual(list(og), list(m.compute_out_gains(st)))
+
+    def test_unassigned_main_preserves_outputs_and_phones(self):
+        st = mixed()
+        room = cr.control_room(st)
+        room.update(main=cr.NO_PAIR, main_b=1, speaker_b=True, dim=True, mono=True, ext_in=True)
+        g, og = cr.apply(st, m.compute_matrix(st), m.compute_out_gains(st), cue=2)
+        self.assertEqual(list(g), list(m.compute_matrix(st)))
+        self.assertEqual(list(og), list(m.compute_out_gains(st)))
+        self.assertFalse(cr.has_speaker_b(st))
+        self.assertTrue(cr.toggle(st, "dim"))
+        self.assertTrue(room["dim"])
+        before = list(o["gain"] for o in st["out"])
+        self.assertEqual(cr.step_volume(st, 1), (cr.NO_PAIR, m.NEG_INF))
+        self.assertEqual([o["gain"] for o in st["out"]], before)
+        room.update(phones=[3], encoder="phones", talkback=True, talkback_src=7)
+        self.assertEqual(cr.step_volume(st, -2)[0], 3)
+        g, _ = run(st)
+        self.assertEqual(gain(g, 6, 7), 1.0)
 
     def test_old_state_unassigns_speaker_b_unless_on(self):
         st = mixed()

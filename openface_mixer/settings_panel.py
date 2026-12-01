@@ -3,7 +3,7 @@ mixer status."""
 import html
 import threading
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QMessageBox,
@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from . import hdspe, sinks, theme, updater
 from .config import PEAK_HOLDS, UI_SCALES, load_meter_prefs, load_update_prefs, save_ui
-from .devices import DEVICES, connected, group_title
+from .devices import DEVICES, UFX_INPUT_DEVICES, connected, group_title
 from .hardware import (
     FORCE_QUANTUM, FORCE_RATE, PW_QUANTA, PW_RATES, Hardware, pw_clock, set_card_profile,
     set_pw_clock,
@@ -246,21 +246,40 @@ class SyncLight(QLabel):
                         "Current source unknown")
 
 
+class SidebarHead(QWidget):
+    """The Settings window's own title row: a double click fills the display's height."""
+    double_clicked = Signal()
+
+    def mouseDoubleClickEvent(self, e):
+        self.double_clicked.emit()
+
+
 class Sidebar(QFrame):
-    """The settings panel docked to the window's right edge: one dark column with the sections
-    stacked and divided by hairlines, slid in and out by the Settings button."""
+    """The settings panel beside the mixer. Docked, it is a frameless slide-out flush with the
+    mixer's window; a double click on its header makes it a separate window of the display's
+    height, and another docks it again."""
     closed = Signal()
     WIDTH = 268
+    SLIDE_MS = 160
 
     def __init__(self, panel, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, Qt.Tool | Qt.FramelessWindowHint)
         self.setObjectName("sidebar")
+        self.setWindowTitle("Settings")
         self.full_width = px(self.WIDTH) + px(8)     # room for the scroll bar
-        self.setFixedWidth(self.full_width)
+        self.setMaximumWidth(self.full_width)
+        self.setMinimumWidth(0)
+        self.resize(self.full_width, self.height())
+        self._docked = True
+        self._slide = QPropertyAnimation(self, b"geometry", self)
+        self._slide.setDuration(self.SLIDE_MS)
+        self._slide.setEasingCurve(QEasingCurve.OutCubic)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        head = QHBoxLayout()
+        head_bar = SidebarHead()
+        head_bar.double_clicked.connect(self.toggle_docked)
+        head = QHBoxLayout(head_bar)
         head.setContentsMargins(px(14), px(12), px(8), px(10))
         title = QLabel(caption_html("Settings", QColor("white")))
         head.addWidget(title, 1)
@@ -271,7 +290,7 @@ class Sidebar(QFrame):
         close.setToolTip("Hide settings (Ctrl+,)")
         close.clicked.connect(self.closed.emit)
         head.addWidget(close)
-        lay.addLayout(head)
+        lay.addWidget(head_bar)
         # the panel scrolls instead of squashing its sections when the window is short
         scroll = QScrollArea()
         scroll.setWidget(panel)
@@ -282,26 +301,92 @@ class Sidebar(QFrame):
         # the shortcut list opens at the very bottom: scroll down to it once it is laid out
         panel.keys_btn.clicked.connect(lambda: QTimer.singleShot(
             0, lambda: scroll.ensureWidgetVisible(panel.keys_list, 0, px(8))))
-        self._anim = QPropertyAnimation(self, b"maximumWidth", self)
-        self._anim.setDuration(180)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
         self._open = True
 
     def is_open(self):
         return self._open
 
+    def is_docked(self):
+        return self._docked
+
     def set_open(self, on, animate=True):
         if on == self._open:
             return
         self._open = on
+        if on and self.parentWidget().isVisible():
+            self.show_next_to_parent()
+        else:
+            self._slide.stop()
+            self.hide()
+
+    def _set_flags(self, flags):
+        self._slide.stop()
+        self.setWindowFlags(flags)
         self.setMinimumWidth(0)
-        self._anim.stop()
-        if not animate:
-            self.setMaximumWidth(self.full_width if on else 0)
-            return
-        self._anim.setStartValue(self.width())
-        self._anim.setEndValue(self.full_width if on else 0)
-        self._anim.start()
+        self.setMaximumWidth(self.full_width)
+
+    def toggle_docked(self):
+        if self._docked:
+            self.undock()
+        else:
+            self.show_next_to_parent(animate=False)
+
+    def undock(self):
+        """A separate window, as tall as the display, where it was."""
+        x = self.x()
+        self._docked = False
+        self._set_flags(Qt.Tool)
+        self.resize(self.full_width, self.height())
+        self.show()
+        screen = self.screen().availableGeometry()
+        self.move(x, screen.top())      # x() and y() are the frame's, so move(), not setGeometry()
+        self.resize(self.full_width, screen.height())
+        extra = self.frameGeometry().height() - screen.height()     # the title bar and borders
+        if extra > 0:
+            self.resize(self.full_width, screen.height() - extra)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.WindowStateChange and self.isMaximized():
+            self.showNormal()       # a maximize fills the height only; the width stays
+            if self._docked:
+                self.undock()
+
+    def dock_rect(self):
+        """Where the docked window sits: beside the mixer's frame, as tall as it."""
+        parent = self.parentWidget()
+        screen = parent.screen().availableGeometry()
+        frame = parent.frameGeometry()
+        height = min(frame.height(), screen.height())
+        x = frame.right() + 1
+        if x + self.full_width > screen.right() + 1:
+            x = frame.left() - self.full_width
+        x = max(screen.left(), min(x, screen.right() + 1 - self.full_width))
+        y = max(screen.top(), min(frame.top(), screen.bottom() + 1 - height))
+        return QRect(x, y, self.full_width, height)
+
+    def show_next_to_parent(self, animate=True):
+        rect = self.dock_rect()
+        if not self._docked or not self.windowFlags() & Qt.FramelessWindowHint:
+            self._docked = True
+            self._set_flags(Qt.Tool | Qt.FramelessWindowHint)
+            animate = False
+        self._slide.stop()
+        if animate and not self.isVisible():
+            on_left = rect.left() < self.parentWidget().frameGeometry().left()
+            edge = rect.right() + 1 if on_left else rect.left()     # grows out of the mixer's edge
+            self.setGeometry(QRect(edge, rect.y(), 0, rect.height()))
+            self.show()
+            self._slide.setStartValue(self.geometry())
+            self._slide.setEndValue(rect)
+            self._slide.start()
+        else:
+            self.setGeometry(rect)
+            self.show()
+
+    def closeEvent(self, event):
+        self.closed.emit()
+        super().closeEvent(event)
 
 
 class WideList(QComboBox):
@@ -387,6 +472,33 @@ class SettingsPanel(QWidget):
         lay.addWidget(box)
         self._card_name = None
         self._updating = False
+
+        if dev.key in UFX_INPUT_DEVICES:
+            global_box = Section("GLOBAL")
+            gl = QGridLayout(global_box)
+            self.mutes_toggle = QPushButton("Mute")
+            self.solos_toggle = QPushButton("Solo")
+            self.mutes_toggle.setCheckable(True)
+            self.solos_toggle.setCheckable(True)
+            for button, color in ((self.mutes_toggle, theme.MUTE), (self.solos_toggle, theme.SOLO)):
+                button.setStyleSheet(
+                    "QPushButton:checked, QPushButton:checked:hover{"
+                    f"background:{color.name()};border-color:{color.name()};color:#0b0f1c}}")
+            self.mutes_toggle.setToolTip("Temporarily clear or restore the active mutes")
+            self.solos_toggle.setToolTip("Temporarily clear or restore the active solos")
+            self.reverb_toggle = QPushButton("Reverb")
+            self.delay_toggle = QPushButton("Delay")
+            self.reverb_toggle.setCheckable(True)
+            self.delay_toggle.setCheckable(True)
+            self.global_fx_btn = QPushButton("FX controls…")
+            self.fx_presets_btn = QPushButton("FX presets")
+            gl.addWidget(self.mutes_toggle, 0, 0)
+            gl.addWidget(self.solos_toggle, 0, 1)
+            gl.addWidget(self.reverb_toggle, 1, 0)
+            gl.addWidget(self.delay_toggle, 1, 1)
+            gl.addWidget(self.global_fx_btn, 2, 0)
+            gl.addWidget(self.fx_presets_btn, 2, 1)
+            lay.addWidget(global_box)
 
         # one value per row, as the other sections, so the state can be read at a glance; what
         # to do about a problem goes in the note below the rows
@@ -796,7 +908,8 @@ class SettingsPanel(QWidget):
         bl.addWidget(self.keys_btn)
         rows = ""
         for where, keys in SHORTCUTS:
-            if where.startswith("Effects") and self.dev.fx is None:
+            if (where.startswith("Effects") and self.dev.fx is None
+                    and self.dev.key not in UFX_INPUT_DEVICES):
                 continue
             rows += (f"<tr><td colspan='2' style='padding-top:{px(6)}px;"
                      f"color:{theme.DIM.name()}'>{where}</td></tr>")
@@ -1023,9 +1136,9 @@ class SettingsPanel(QWidget):
         self.pro_btn.clicked.connect(self._enable_pro)
         grid.addWidget(self.pro_btn, grid.rowCount(), 0, 1, 2)
 
-    # ------------------------------------------------------------------ Fireface 802, UCX II
+    # ------------------------------------------------------- Fireface 802, UCX II and UFX FW
     def _build_latter(self, lay):
-        """TotalMix's Settings dialog for the 802 and UCX II: clock, sync inputs and
+        """TotalMix's Settings dialog for latter-family devices: clock, sync inputs and
         AES/S/PDIF/optical options, from st["hw"]. Over FireWire the clock is the unit's own
         until a setting is changed here; the options can't be read from the unit."""
         hw, proto = self.st["hw"], self.dev.proto
@@ -1116,7 +1229,7 @@ class SettingsPanel(QWidget):
         self.hw_changed.emit()
 
     def update_latter_status(self, word):
-        """word: the 802's sync status register, or the USB engine's clock report
+        """word: the 802/UFX sync status register, or the USB engine's clock report
         (Engine.status()["dev_status"]), or None."""
         proto = self.dev.proto
         decode = proto.decode_usb_status if self.dev.bus == "USB" else proto.decode_status

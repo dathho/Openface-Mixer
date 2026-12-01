@@ -5,15 +5,15 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
-### New
-
-- *Update to: Desktop Audio preview* switches to the `desktop-audio` branch, to try the new Desktop Audio routing and recording controls before they come to `main`. Choose *Releases* or *Latest changes* to switch back.
+- *Update to: Desktop Audio preview* follows the `desktop-audio` branch; choose *Releases* or
+  *Latest changes* to return to the main branch.
 - The engine starts with Openface Mixer. On exit it stays running whenever Desktop Audio ports
-  are assigned, keeping the playback device available without active streams. Login autostart
-  is removed.
+  are assigned, keeping the playback device available without active streams. The installed
+  per-device service also starts at login while Desktop Audio ports are selected.
 - **Desktop Audio:** select **None** or multiple hardware output pairs to create named ports on
   one virtual Openface playback device in PipeWire. Port paths start with `ofm:`; the device is
   linked to the selected RME playback channels and does not claim default-output priority.
+  A fresh install starts with the first mono input and first stereo output pair selected.
   Selected output pairs have pinned playback-send strips in the Playback row; the Cntrl Rm
   display toggle shows or hides them.
   Standard channel positions let GNOME's speaker test test each selected pair.

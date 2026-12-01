@@ -663,6 +663,12 @@ static void check_nodes_parse(void)
 	check("sources are linked", cfg[2].link, 1);
 	check("mono", cfg[2].chan[0][1], -1);
 	check("trailing space and CR left out", strcmp(cfg[2].desc, "Openface Mic"), 0);
+	check("channelized custom output pair",
+	      parse("sink-unlinked output 26 27 26 27 -1 -1 ofm:B 5/6\n", cfg, 4), 1);
+	check("first channelized monitor port",
+	      strcmp(cfg[0].channel_names[0], "B 5/audio_in 1"), 0);
+	check("second channelized monitor port",
+	      strcmp(cfg[0].channel_names[1], "B 6/audio_in 2"), 0);
 	check("utf-8 names", parse("sink a 0 1 0 1 0 1 Openface Müsik\n", cfg, 4), 1);
 	check("empty: none at all", parse("# nothing\n", cfg, 4), 0);
 	for (int i = 0; i < 32; i++)
@@ -707,11 +713,12 @@ static void check_routing_plan(void)
 	static struct pw_node_cfg cfg[4];
 	static struct pw_node nodes[4];
 	static struct routing_plan plan;
+	d.be = &fake_backend;
 	int count = parse(
 		"sink-unlinked out1 0 1 4 5 -1 -1 ofm:Main\n"
 		"sink-unlinked out2 2 3 6 7 -1 -1 ofm:Main\n"
-		"source mono 4 -1 8 -1 -1 -1 ofm:Mic\n"
-		"source stereo 4 5 8 9 -1 -1 ofm:Mic\n", cfg, 4);
+		"source mono 4 -1 8 -1 -1 -1 ofm:test device Input AN 9\n"
+		"source stereo 4 5 8 9 -1 -1 ofm:test device Input AN 9/10\n", cfg, 4);
 	check("routing test config", count, 3);
 	d.n_nodes = count;
 	for (int i = 0; i < count; i++) {
@@ -720,16 +727,40 @@ static void check_routing_plan(void)
 	}
 	check("routing plan", routing_plan_make(&d, &plan), 0);
 	check("four playback and three capture channels", plan.count, 7);
+	check("first playback port name",
+	      strcmp(plan.channels[0].input, "ofm:playback/Main 1:FL"), 0);
+	check("second pair playback port name",
+	      strcmp(plan.channels[2].input, "ofm:playback/Main 3:RL"), 0);
+	check("first hardware playback port name",
+	      strcmp(plan.channels[0].output, "ofm:hardware_playback/Main 1:FL"), 0);
 	check("playback starts on physical channel 0", plan.channels[0].pcm[0], 0);
 	check("playback follows double speed", plan.channels[0].pcm[1], 4);
 	check("unavailable at quad speed", plan.channels[0].pcm[2], -1);
 	check("mono source", plan.channels[4].capture, 1);
+	check("short mono capture port name",
+	      strcmp(plan.channels[4].output, "ofm:capture/AN 9:MONO"), 0);
+	check("short stereo capture port name",
+	      strcmp(plan.channels[5].output, "ofm:capture/AN 9/10:FL"), 0);
+	check("short hardware capture port name",
+	      strcmp(plan.channels[4].input, "ofm:hardware_capture/AN 9:MONO"), 0);
 	check("mono source channel", plan.channels[4].pcm[0], 4);
 	check("stereo source right channel", plan.channels[6].pcm[0], 5);
 	check("duplicate playback labels get unique ports",
 	      strcmp(plan.channels[0].input, plan.channels[2].input) != 0, 1);
-	check("duplicate capture labels get unique ports",
+	check("mono and stereo capture ports remain unique",
 	      strcmp(plan.channels[4].output, plan.channels[5].output) != 0, 1);
+	count = parse("sink-unlinked surround 26 27 26 27 -1 -1 ofm:B 5/6\n", cfg, 4);
+	check("PCM pair split test config", count, 1);
+	nodes[0].cfg = cfg[0];
+	d.nodes[0] = &nodes[0];
+	d.n_nodes = count;
+	check("surround routing plan", routing_plan_make(&d, &plan), 0);
+	check("surround left PCM channel is split",
+	      strcmp(plan.channels[0].input, "ofm:playback/B 5 27:FL"), 0);
+	check("surround right PCM channel is split",
+	      strcmp(plan.channels[1].input, "ofm:playback/B 6 28:FR"), 0);
+	check("surround hardware PCM channel is split",
+	      strcmp(plan.channels[1].output, "ofm:hardware_playback/B 6 28:FR"), 0);
 	d.n_nodes = 0;
 	check("empty routing plan", routing_plan_make(&d, &plan), 0);
 	check("empty selection has no ports", plan.count, 0);
@@ -783,11 +814,14 @@ static void check_capture_levels(struct ofm_shm *s)
 		remove_conf();
 		return;
 	}
-	fputs("mono 0 0.25\nstereo 1 0.5\n", f);
+	fputs("mono 0 0.25\nstereo 1 0.5\n"
+	      "openface_mixer_test_in_1 2 0.75\n", f);
 	fclose(f);
 	capture_levels_load(&d, true);
 	check("mono level slot", capture_level_slot(&d, "mono"), 0);
 	check("stereo level slot", capture_level_slot(&d, "stereo"), 1);
+	check("legacy input node name retains its gain slot",
+	      capture_level_slot(&d, "ofm_test_in_1"), 2);
 	check("mono gain restored", capture_gain_load(s, 0) == 0.25f, 1);
 	check("stereo gain restored", capture_gain_load(s, 1) == 0.5f, 1);
 	check("unconfigured gain defaults to unity", capture_gain_load(s, -1) == 1.0f, 1);
@@ -930,6 +964,29 @@ static void add_link(struct data *d, uint32_t id, uint32_t from, uint32_t to)
 	    NULL, NULL);
 }
 
+static void check_card_nodes(struct ofm_shm *s)
+{
+	static struct data d;
+	engine_init(&d, s);
+	fake_backend.out_node_card = "Fireface UFX III";
+	fake_backend.out_node_prefix = NULL;
+	add(&d, 100, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "alsa_output.usb-ufx2",
+	    PW_KEY_NODE_NICK, "Fireface UFX II (123)", NULL, NULL);
+	add(&d, 101, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "alsa_output.usb-ufx3",
+	    PW_KEY_NODE_NICK, "Fireface UFX III (123)", NULL, NULL);
+	add(&d, 102, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "alsa_input.usb-ufx3",
+	    PW_KEY_NODE_NICK, "Fireface UFX III (123)", NULL, NULL);
+	check("registry nickname finds UFX III playback", device_node(&d, false) == obj_find(&d, 101), 1);
+	check("registry nickname finds UFX III capture", device_node(&d, true) == obj_find(&d, 102), 1);
+	registry_global_remove(&d, 101);
+	check("UFX II is not UFX III", device_node(&d, false) == NULL, 1);
+	add(&d, 103, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "alsa_output.usb-ufx3",
+	    "alsa.card_name", "Fireface UFX III (123)", PW_KEY_NODE_NICK, "Custom name");
+	check("ALSA card name takes precedence over nickname",
+	      device_node(&d, false) == obj_find(&d, 103), 1);
+	fake_backend.out_node_card = NULL;
+}
+
 static void check_ports(struct ofm_shm *s)
 {
 	static struct data d;
@@ -988,7 +1045,7 @@ static void check_ports(struct ofm_shm *s)
 	routing_plan_make(&d, &routing.plan);
 	d.routing = &routing;
 	char routing_name[96];
-	snprintf(routing_name, sizeof(routing_name), "ofm-routing-%s", fake_key);
+	snprintf(routing_name, sizeof(routing_name), "ofm-mixer-%s", fake_key);
 	add(&d, 240, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, routing_name,
 	    NULL, NULL, NULL, NULL);
 	add_port(&d, 260, 240, routing.plan.channels[0].output, true);
@@ -1020,7 +1077,8 @@ static void check_ports(struct ofm_shm *s)
 	check("separate loopback ports do not count as desktop links", s->pw_linked, 0);
 	add_link(&d, 308, 206, 110);
 	add_link(&d, 309, 207, 111);
-	check("desktop output needs the routing hardware links too", s->desktop_play_link[0], 0);
+	settle_graph(&d);
+	check("desktop output needs mixer hardware links too", s->desktop_play_link[0], 0);
 	add_link(&d, 310, 260, 110);
 	add_link(&d, 311, 261, 111);
 	check("graph change deferred", s->desktop_play_link[0], 0);
@@ -1207,6 +1265,7 @@ int main(void)
 	check_routing_plan();
 	check_capture_levels(s);
 	check_nodes(s);
+	check_card_nodes(s);
 	check_ports(s);
 	check_assigned_ports_keep_engine(s);
 	check_args();

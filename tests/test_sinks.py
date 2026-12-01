@@ -75,8 +75,9 @@ class ListTest(unittest.TestCase):
         self.assertEqual(sinks.node_name(self.dig, sink(0, "Anything")),
                          "openface_mixer_playback")
         self.assertEqual(sinks.node_name(self.dig, sink(2)), "openface_mixer_play_3_4")
-        self.assertEqual(sinks.node_name(self.dig, source(5)), "openface_mixer_in_6")
-        self.assertEqual(sinks.node_name(self.dig, source(4, True)), "openface_mixer_in_5_6")
+        self.assertEqual(sinks.node_name(self.dig, source(5)), "ofm_in_6")
+        self.assertEqual(sinks.node_name(self.dig, source(4, True)), "ofm_in_5_6")
+        self.assertEqual(sinks.node_name(DEVICES["ufxfw"], source(8)), "ofm_ufxfw_in_9")
         ff802 = DEVICES["ff802"]
         self.assertEqual(sinks.node_name(ff802, sink(0)), "openface_mixer_playback_ff802")
         self.assertEqual(sinks.node_name(ff802, sink(8)), "openface_mixer_ff802_play_9_10")
@@ -168,9 +169,9 @@ class ListTest(unittest.TestCase):
                  {"ch": 0, "stereo": True}]
         text = sinks.file_text([], dev, [4], ports)
         self.assertIn("sink-unlinked ", text)
-        self.assertIn("source openface_mixer_raydat_in_5 0 -1 0 -1 0 -1", text)
-        self.assertIn("source openface_mixer_raydat_in_5_6 0 1 0 1 0 1", text)
-        self.assertIn("source openface_mixer_raydat_in_1_2 32 33 16 17 8 9", text)
+        self.assertIn("source ofm_raydat_in_5 0 -1 0 -1 0 -1", text)
+        self.assertIn("source ofm_raydat_in_5_6 0 1 0 1 0 1", text)
+        self.assertIn("source ofm_raydat_in_1_2 32 33 16 17 8 9", text)
         self.assertIn("ofm:RayDAT Input", text)
 
     def test_invalid_or_duplicate_capture_ports_and_the_limit(self):
@@ -194,11 +195,11 @@ class ListTest(unittest.TestCase):
         selected = sinks.checked_capture_ports(ports, dev)
         self.assertEqual(selected, ports[:2])
         text = sinks.file_text([], dev, [], selected)
-        self.assertIn("source openface_mixer_in_1 2 -1", text)
-        self.assertIn("source openface_mixer_in_3 2 -1", text)
+        self.assertIn("source ofm_in_1 2 -1", text)
+        self.assertIn("source ofm_in_3 2 -1", text)
         levels = sinks.capture_levels_text(dev, selected, {"0": -6, "4": -12})
-        self.assertIn("openface_mixer_in_1 0 0.501187", levels)
-        self.assertIn("openface_mixer_in_3 4 0.251188", levels)
+        self.assertIn("ofm_in_1 0 0.501187", levels)
+        self.assertIn("ofm_in_3 4 0.251188", levels)
 
 
 class StateTest(unittest.TestCase):
@@ -224,7 +225,11 @@ class StateTest(unittest.TestCase):
     def test_a_missing_or_damaged_list_falls_back(self):
         dev = DEVICES["digiface"]
         self.assertEqual(config.load_state(dev)[0]["sinks"], sinks.default_list(dev))
-        self.assertEqual(config.load_state(dev)[0]["desktop_playback"], [])
+        self.assertEqual(config.load_state(dev)[0]["desktop_playback"],
+                         sinks.playback_pairs(dev)[:1])
+        mono, _stereo = sinks.capture_choices(dev)
+        self.assertEqual(config.load_state(dev)[0]["desktop_capture"],
+                         [{"ch": mono[0][0], "stereo": False}])
         self.assertEqual(self.load_with(...), sinks.default_list(dev))
         self.assertEqual(self.load_with("sink"), sinks.default_list(dev))
         self.assertEqual(self.load_with([sink(2), "x", {"kind": 1}]), [sink(2)])
@@ -258,12 +263,12 @@ class StateTest(unittest.TestCase):
         self.assertEqual(loaded["desktop_capture_levels"], {"0": -6.0, "5": None})
         config.save_capture_levels(loaded, dev)
         levels = (config.device_dir(dev) / "capture-levels.conf").read_text()
-        self.assertIn("openface_mixer_ufxfw_in_1 0 0.501187", levels)
-        self.assertIn("openface_mixer_ufxfw_in_3_4 5 0", levels)
+        self.assertIn("ofm_ufxfw_in_1 0 0.501187", levels)
+        self.assertIn("ofm_ufxfw_in_3_4 5 0", levels)
         self.assertTrue(config.save_sinks(loaded, dev))
         text = config.sinks_file(dev).read_text()
-        self.assertIn("source openface_mixer_ufxfw_in_1 0 -1", text)
-        self.assertIn("source openface_mixer_ufxfw_in_3_4 2 3", text)
+        self.assertIn("source ofm_ufxfw_in_1 0 -1", text)
+        self.assertIn("source ofm_ufxfw_in_3_4 2 3", text)
         self.assertFalse(config.save_sinks(loaded, dev))
 
     def test_the_file_is_written_only_when_it_changes(self):
@@ -273,7 +278,7 @@ class StateTest(unittest.TestCase):
         path = config.sinks_file(dev)
         self.assertEqual(path, config.CONFIG_DIR / "ff802" / "sinks.conf")
         self.assertEqual(path.read_text(), sinks.file_text(
-            sinks.default_list(dev), dev, st["desktop_playback"]))
+            sinks.default_list(dev), dev, st["desktop_playback"], st["desktop_capture"]))
         self.assertFalse(config.save_sinks(st, dev))
         st["desktop_playback"] = [8]
         st["sinks"].append(sink(8))

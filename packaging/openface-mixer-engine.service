@@ -10,3 +10,6 @@ Restart=on-failure
 RestartSec=2
 # 3: another engine already runs for the device
 RestartPreventExitStatus=3
+
+[Install]
+WantedBy=default.target

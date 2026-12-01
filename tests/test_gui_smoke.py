@@ -34,6 +34,7 @@ def exercise(app, w, check):
     from PySide6.QtWidgets import QPushButton
     from openface_mixer import arc, engine, updater
     from openface_mixer.channel_settings import ChannelSettings
+    from openface_mixer.devices import UFX_INPUT_DEVICES
 
     dev = w.dev
     w.show()
@@ -84,16 +85,23 @@ def exercise(app, w, check):
     w.settings.pw_rate.activated.emit(2)
     pump(app)
     strips = [w.row_in.strips[0], w.row_out.strips[0]]
-    if dev.fx is not None:                          # EQ, Dynamics, Reverb / Echo, Room EQ
+    if dev.fx is not None:                          # EQ and Dynamics
         for strip in strips:
             strip.eq_btn.click()
             strip.dyn_btn.click()
+    if dev.fx is not None or dev.key in UFX_INPUT_DEVICES:
         w.fx_btn.click()
         pump(app)
-        want = {("eq", s.key) for s in strips} | {("dyn", s.key) for s in strips} | {("unit", "")}
+        want = ({("eq", s.key) for s in strips} | {("dyn", s.key) for s in strips}
+                if dev.fx is not None else set())
+        want |= ({("unit", "reverb"), ("unit", "echo")} if dev.key in UFX_INPUT_DEVICES
+                 else {("unit", "")})
         check(set(w.fx_panels) == want, f"effects panels open: {sorted(w.fx_panels)}")
-        check(all(p.window() is w and p.isVisible() for p in w.fx_panels.values()),
-              "an effects panel is not in its row")
+        for key, panel in w.fx_panels.items():
+            floating = key[0] != "unit" or dev.key in UFX_INPUT_DEVICES
+            check(panel.isVisible() and (panel.isWindow() if floating else panel.window() is w),
+                  f"{key} is not in its expected window or row")
+    if dev.fx is not None:
         strips[0].eq_btn.click()                    # the button closes its panel again
         pump(app)
         check(("eq", strips[0].key) not in w.fx_panels, "EQ did not close its panel")
@@ -249,6 +257,9 @@ def drive(home):
         def outdated(self):
             return False
 
+        def exit_when_idle(self, enabled):
+            pass
+
         def status(self):
             return {"processing": True, "rate": self.rate, "sink_linked": True, "hw": self.hw,
                     "hw_nodes": 12, "hw_levels": True, "dev_status": 0, "dev_status2": 0}
@@ -261,9 +272,6 @@ def drive(home):
             return True, "stub"
 
         def stop(self):
-            pass
-
-        def exit_when_idle(self, enabled):
             pass
 
     def no_subprocess(*_args, **_kwargs):

@@ -4,7 +4,9 @@ link.
 ArcLink finds the ARC USB, reads its keys and encoder, and lights its LEDs; MainWindow decides
 what each key does. ControlRoomPanel is the settings-panel box with the same switches on screen.
 """
-from PySide6.QtCore import QObject, QSocketNotifier, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QObject, QSocketNotifier, Qt, QTimer, Signal,
+)
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QGridLayout, QLabel, QMenu, QPushButton,

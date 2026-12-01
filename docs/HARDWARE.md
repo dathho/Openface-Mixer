@@ -6,9 +6,8 @@ RayDAT (PCIe), and reads
 the RME ARC USB remote.
 
 Openface Mixer controls the interface's hardware mixer. Desktop Audio can optionally expose
-selected output pairs on one virtual Openface playback device and selected inputs as recording
-devices, linked to the corresponding RME channels. The separate Routing block also exposes
-application-facing ports.
+selected output pairs as ports on one virtual Openface playback device in PipeWire, linked
+to the corresponding RME playback channels.
 
 # RME Digiface USB
 
@@ -139,10 +138,8 @@ A sync sends for at most 10 ms of each 20 ms engine tick and carries the rest ov
 full send after a connect (about 3,700 writes on the 802) takes a few seconds while the
 meters and the engine's heartbeat keep running.
 
-The virtual desktop sink's selected ports link to the unit's playback node,
-`alsa_output.firewire-<GUID>…`, identified by its GUID. The engine takes the driver's PCM
-channels to be in the mixer's channel order (`Device.pcm_channels`), which is not confirmed
-on a unit.
+The virtual Openface playback device links selected channels to this unit's PipeWire playback
+ports, identified by its FireWire GUID.
 
 ## Registers
 
@@ -232,6 +229,20 @@ configuration word. It exposes clock source, AES input, Optical 2 output, AES ou
 word-clock single speed; Optical 1 output selection is currently available only when using USB.
 The UFX also exposes the 802-style Low Cut, EQ, Dynamics, Auto Level, FX sends/returns, Reverb and
 Echo controls. Room EQ is not exposed.
+
+On UFX, UFX II and UFX III input and playback strips, the gear next to Mute opens channel settings.
+Gain is available on preamp inputs AN 9–12; the II and III also have input gain on AN 1–8.
+For linked input or playback pairs, Width blends the
+two channels in the mixer crosspoints (1 stereo, 0 mono, −1 swapped), across all submixes. It is
+saved with mix presets but does not alter the separate hardware FX send. Stereo changes close the
+popup so it can be reopened on the rebuilt strip. Output strips still represent stereo pairs;
+independent mono outputs and submixes are not yet supported.
+The output button at the bottom of an input or playback strip selects the hardware output
+submix for that strip and lists the configured sends. Checking a send restores its last known
+level, or starts at −60 dB when no level is known. Output names follow custom channel names;
+mirrored outputs share sends. Selecting a global submix resets the individual selections, while
+solo continues to operate on the global submix. Desktop Audio ports are not hardware mixer
+destinations.
 
 Initial startup and preliminary tests with a FireWire UFX have been reported as promising. This is
 not yet full hardware validation; thorough testing on the UFX and UFX III remains pending. Confirm
@@ -340,13 +351,17 @@ gain in tenths of a decibel with channel-side and parameter flags, as in the osc
 The UFX original retains the 802-style linear mixer encoding.
 
 The original UFX also uses the 802-style channel-strip and FX-unit register map: Low Cut, 3-band
-EQ, Dynamics, Auto Level, FX sends/returns, Reverb and Echo. UFX II and III have input FX Send
-and output FX Return registers at `channel × 0x30 + 0x01` for inputs and
+EQ, Dynamics, Auto Level, FX sends/returns, Reverb and Echo. UFX II and III expose input FX Send
+and output FX Return: the registers are `channel × 0x30 + 0x01` for inputs and
 `(output offset + channel) × 0x30 + 0x03` for outputs (offset 30 on UFX II, 94 on UFX III),
 in tenths of a dB with −650 for off, based on the oscmix mappings. Reverb (`0x3000`–`0x300d`)
-and Echo (`0x3014`–`0x301a`) use the same global register layout as UCX II. These controls
-are not exposed in the UI for UFX II/III and unknown values are left untouched. Playback FX
-Send and channel EQ/Dynamics are not exposed either. The mappings need hardware verification.
+and Echo (`0x3014`–`0x301a`) use the same global register layout as UCX II. Each global effect
+and each input send/output return is left untouched until set in the app; enabling a global
+effect writes its displayed parameters before enabling it. FX presets include both effects and
+supported sends and returns, and warn when recalled values were unknown. Playback FX Send and
+channel EQ/Dynamics are not exposed on UFX II/III. Only input sends set in the app follow mute
+and solo. Editing a linked pair sets both channels' levels. These controls still need hardware
+verification.
 
 Confirm the control port, channel counts, settings, routing, meters and reconnect/resend behavior
 with monitoring levels reduced on actual UFX and UFX II hardware before relying on this support.
@@ -388,17 +403,16 @@ channel-setting offsets.
 The hardware mixer has 94 inputs and outputs at single speed: 12 analog, AES L/R, two ADAT
 banks and 64 MADI channels. At double and quad speed each ADAT bank and MADI have fewer
 channels. The [RME manual](https://rme-audio.de/downloads/fface_ufxplus_e.pdf) describes
-12- and 24-channel USB audio alternate settings; only the first 12 are mapped to Desktop Audio
-until the host's actual selection can be detected. Playback strips 13–24 require the
-24-channel setting, available through 96 kHz.
+12- and 24-channel USB audio alternate settings. Selected virtual playback channels link to
+the corresponding USB audio ports when available.
 
 Channel blocks have stride `0x30`, with output blocks starting at 94. Input phase/gain/reference
 are offsets `0x07`/`0x08`/`0x09`; output phase/reference are `0x07`/`0x08`. Output faders start
 at `0x11a0`. Mixer inputs start at `0x4000`, playback at `0x5780`, with source stride `0x40`
 and output pair as the register offset. Values use signed tenths of a dB, bit 15 for output
 side, bit 14 clear for volume, and -3000 for a muted crosspoint. Global Reverb/Delay and
-input/output FX levels are left untouched and not exposed in the UI. Playback FX sends, channel
-EQ and Dynamics, Room EQ and unverified hardware options are not exposed.
+input/output FX levels are left untouched until changed. Playback FX sends, channel EQ and
+Dynamics, Room EQ and unverified hardware options are not exposed.
 
 Class Compliant refresh does not return the full routing matrix. The engine writes the saved
 or default mix and channel settings at startup and reconnect, not the hardware's existing
@@ -561,8 +575,7 @@ or `HDSPe` and short name `RME RayDAT_<serial>`.
 With two cards of one model in the computer the first is used, until another is picked in the
 settings panel (the choice only shows when there are several). The choice is the card's full
 short name, serial included: it is saved with the mix and handed to the engine as a string in
-the command slots (`dev_cmd`), and the engine links selected Desktop Audio ports to the playback
-node with that card name. If the named card is gone, the first one is used again.
+the command slots (`dev_cmd`). Selected Desktop Audio ports link to the card's playback nodes.
 Each model still has one mix and one engine: the second card is mixed instead of the first, not
 beside it. Two cards whose names carry no serial can't be told apart.
 
@@ -648,13 +661,10 @@ Mixer.
 The mixer, the meters and Openface Mixer use the card's own channel numbers: 0/1 AES, 2/3
 S/PDIF, then ADAT 1–4 from 4 up (8 channels per port at single speed, 4 at double, 2 at quad,
 packed together). ALSA's PCM channels are ordered differently (ADAT first, then AES and
-S/PDIF), so PipeWire's `playback_AUX0/1` are ADAT 1 channels 1/2. The engine finds that
-PipeWire node by its ALSA card name (`alsa.card_name`), since PCI
-node names only carry the slot. A selected Desktop Audio pair on other channels is linked through
-the same table (`RayDAT.pcm_channels` in `openface_mixer/hdspe.py`): on AES 1/2, for example,
-`playback_AUX32/33` at single speed. The AIO's PCM order is analog, AES, S/PDIF, ADAT, then the
-phones (playback only, `AIO.pcm_channels`); the AI4S/AO4S channels come after those in the
-drivers' maps and get no Desktop Audio ports for now.
+S/PDIF), so its first playback pair maps to ADAT 1 channels 1/2. Historical desktop-port code
+used the card name and `RayDAT.pcm_channels` table to match those channels. The AIO's PCM order
+is analog, AES, S/PDIF, ADAT, then the phones (playback only, `AIO.pcm_channels`); the AI4S/AO4S
+channels come after those in the drivers' maps.
 
 ## Meters and status
 

@@ -149,9 +149,10 @@ def node_name(dev, entry):
         identity = capture_identity(entry)
         ch = identity // 2
         where = "_".join(str(c + 1) for c in channels({"ch": ch, "stereo": entry["stereo"]}))
+        return f"ofm{key}_in_{where}"
     else:
         where = "_".join(str(c + 1) for c in channels(entry))
-    return f"openface_mixer{key}_{'play' if entry['kind'] == 'sink' else 'in'}_{where}"
+    return f"openface_mixer{key}_play_{where}"
 
 
 def pcm_map(dev, entry):

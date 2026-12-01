@@ -5,6 +5,10 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+### New
+
+- *Update to: Desktop Audio preview* switches to the `desktop-audio` branch, to try the new Desktop Audio routing and recording controls before they come to `main`. Choose *Releases* or *Latest changes* to switch back.
+
 ## 0.4.0 (2026-11-18)
 
 ### New

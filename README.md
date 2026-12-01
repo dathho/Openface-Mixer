@@ -182,11 +182,16 @@ to look only when you press **Check for updates**.
   copy that is already past the newest release stays as it is until the next one. Until the
   first release is tagged, this follows `main`.
 - **Latest changes**: every change as soon as it is merged into `main`. For testers.
+- **Desktop Audio preview**: the `desktop-audio` branch, where the new Desktop Audio routing
+  and recording controls are being worked on before they come to `main`. Work in progress:
+  things may change or break.
 
 **Update and restart** backs up `~/.config/openface-mixer` (the newest three backups are
-kept), fast-forwards the checkout you installed from, reinstalls and restarts. Keep that
-checkout where it is and on `main`; if it has local changes or commits of its own, update by
-hand with `git pull && make install`.
+kept), fast-forwards the checkout you installed from, reinstalls and restarts. Choosing a
+preview, or going back from one to Releases or Latest changes, shows **Switch and restart**,
+which switches that checkout to the other branch the same way. Keep the checkout where it is
+and on `main` or the preview's branch; if it has local changes or commits of its own, update
+by hand with `git pull && make install`.
 
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md), with a list of fixes that
 still need a tester with the hardware.

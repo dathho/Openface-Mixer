@@ -6,7 +6,6 @@ Each device has its own state, matrix and presets: the Digiface's in the config 
 import json
 import math
 import os
-import shutil
 import struct
 from pathlib import Path
 
@@ -35,14 +34,6 @@ PEAK_HOLD_DEFAULT = 1.5
 PEAK_HOLDS = (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 9.9)   # seconds, offered in the settings
 
 
-def launcher():
-    """The openface-mixer command by its full path, for entries that start it at login, where
-    PATH may not hold it. scripts/install.sh puts this package in <prefix>/share/openface-mixer
-    and the command in <prefix>/bin; from a checkout it is whatever is on PATH."""
-    cmd = Path(__file__).resolve().parents[3] / "bin" / APP_ID
-    return str(cmd) if cmd.is_file() else shutil.which(APP_ID) or APP_ID
-
-
 def device_dir(dev=DEFAULT):
     return CONFIG_DIR / dev.config_subdir if dev.config_subdir else CONFIG_DIR
 
@@ -56,7 +47,7 @@ def matrix_file(dev=DEFAULT):
 
 
 def sinks_file(dev=DEFAULT):
-    return device_dir(dev) / "sinks.conf"         # desktop sinks and sources, read by the engine
+    return device_dir(dev) / "sinks.conf"         # selected ports for the aggregate virtual sink
 
 
 def presets_file(dev=DEFAULT):
@@ -128,6 +119,9 @@ def ready_state(st, dev=DEFAULT):
     control_room.load(st, dev.phones_pair(1))
     dev.upgrade_settings(st)
     st["sinks"] = sinks.checked(st.get("sinks"), dev)
+    st["desktop_playback"] = sinks.checked_playback_ports(st.get("desktop_playback"), dev)
+    st["desktop_capture"] = sinks.checked_capture_ports(st.get("desktop_capture"), dev)
+    st["desktop_capture_levels"] = sinks.checked_capture_levels(st.get("desktop_capture_levels"))
     clear_sends_outside(st, dev.all_channels)
     return st
 
@@ -167,7 +161,8 @@ def save_state(st, dev=DEFAULT):
 def save_sinks(st, dev=DEFAULT):
     """Write sinks.conf for the engine if the list changed. Returns True if it was written
     (the engine is then told to read it, Engine.reload_sinks)."""
-    text = sinks.file_text(st["sinks"], dev)
+    text = sinks.file_text(st["sinks"], dev, st.get("desktop_playback"),
+                           st.get("desktop_capture"))
     path = sinks_file(dev)
     try:
         if path.read_text() == text:
@@ -176,6 +171,17 @@ def save_sinks(st, dev=DEFAULT):
         pass
     atomic_write(path, text)
     return True
+
+
+def save_capture_levels(st, dev=DEFAULT):
+    text = sinks.capture_levels_text(dev, st["desktop_capture"], st["desktop_capture_levels"])
+    path = device_dir(dev) / "capture-levels.conf"
+    try:
+        if path.read_text() == text:
+            return
+    except FileNotFoundError:
+        pass
+    atomic_write(path, text)
 
 
 def load_ui():

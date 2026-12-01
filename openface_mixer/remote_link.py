@@ -7,19 +7,16 @@ A controller counts as connected for CLIENT_TIMEOUT_S after its last packet; the
 TotalMix's "Port outgoing") get everything at the Send to host and port as well. MainWindow
 decides what a received message does.
 """
-import os
 import socket
 import threading
 import time
-from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QHostAddress, QUdpSocket
 from PySide6.QtWidgets import QCheckBox, QGridLayout, QLabel, QLineEdit, QSpinBox
 
-from . import APP_ID, APP_NAME
 from . import osc_remote, tray
-from .config import launcher, load_ui, save_ui
+from .config import load_ui, save_ui
 from .osc_remote import remote_settings  # noqa: F401  (MainWindow imports it from here)
 from .settings_panel import CYAN, OFF, RED, WideList, light
 from .theme import Section, key_label
@@ -28,34 +25,6 @@ CLIENT_TIMEOUT_S = 60
 PUBLISH_MS = 150          # how often changes are sent
 LEVEL_MS = 100            # how often peak levels are sent (10 per second, like TotalMix)
 LEVEL_STEP_DB = 0.5       # a level is resent once it moved this much
-AUTOSTART_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart"
-
-
-def autostart_file(device_key):
-    """The XDG autostart entry for one device: each device has its own window, so each can be
-    started at login on its own."""
-    return AUTOSTART_DIR / f"{APP_ID}-{device_key}.desktop"
-
-
-def autostart_enabled(device_key):
-    return autostart_file(device_key).is_file()
-
-
-def set_autostart(on, device_key, device_name):
-    """Start device_key's Openface Mixer at login without a window."""
-    f = autostart_file(device_key)
-    if on:
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(
-            "[Desktop Entry]\nType=Application\n"
-            f"Name={APP_NAME} ({device_name}, background)\n"
-            "Comment=Keeps the mixer and its network remote running without a window\n"
-            f'Exec="{launcher()}" --background --device {device_key}\n'
-            "Icon=audio-card\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")
-    else:
-        f.unlink(missing_ok=True)
-
-
 def resolve_target(host, port, lookup=True):
     """(address text, port) for the Send to host, or None if it is empty or unknown. Without
     lookup only an address is taken: a name can take as long as the name server does."""
@@ -254,7 +223,7 @@ class RemoteLink(QObject):
 
 
 class RemotePanel(Section):
-    """Sidebar section: switch the remote on, its port, levels, start at login and the tray
+    """Sidebar section: switch the remote on, its port, levels and the tray
     icon. Emits changed() after editing st["remote"], tray_changed() after saving the Tray icon
     setting."""
     changed = Signal()
@@ -301,17 +270,7 @@ class RemotePanel(Section):
         self.levels.setChecked(r["levels"])
         self.levels.toggled.connect(self._edit)
         g.addWidget(self.levels, 5, 0, 1, 2)
-        self.autostart = QCheckBox("Start at login, no window")
-        self.autostart.setToolTip(f"Starts the {dev.name.replace('RME ', '')} mixer at login and "
-                                  "keeps it, the ARC USB and the network remote running without "
-                                  "a window. The tray icon or opening Openface Mixer shows "
-                                  "the window; Quit in the tray menu or Ctrl+Q quits it.")
-        self.autostart.setChecked(autostart_enabled(dev.key))
-        if self.autostart.isChecked():      # keep the entry's command path current
-            set_autostart(True, dev.key, dev.name)
-        self.autostart.toggled.connect(lambda on: set_autostart(on, self.dev.key, self.dev.name))
-        g.addWidget(self.autostart, 6, 0, 1, 2)
-        g.addWidget(key_label("Tray icon"), 7, 0)
+        g.addWidget(key_label("Tray icon"), 6, 0)
         self.tray_mode = WideList()
         for value, text in tray.MODES:
             self.tray_mode.addItem(text, value)
@@ -320,7 +279,7 @@ class RemotePanel(Section):
                                   "is there, closing the window only hides it. Needs a desktop "
                                   "with a system tray.")
         self.tray_mode.activated.connect(self._tray_mode_chosen)
-        g.addWidget(self.tray_mode, 7, 1)
+        g.addWidget(self.tray_mode, 6, 1)
         g.setColumnStretch(1, 1)
         self.set_status("off")
 

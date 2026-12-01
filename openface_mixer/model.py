@@ -154,6 +154,11 @@ def default_state(selected=N_PAIRS - 1):
         "mute_groups": [{"on": False, "sends": []} for _ in range(N_GROUPS)],
         "solo_groups": {},                # source strip key -> solo group 1..4
         "trim": False,                    # Trim Gains: a fader moves all of its channel's sends
+        "strip_submix": {},               # source strip key -> individually selected output pair
+        "send_levels": {},                # source channel key -> last audible level by pair
+        "desktop_playback": [],           # selected desktop playback pairs
+        "desktop_capture": [],            # selected desktop recording devices
+        "desktop_capture_levels": {},     # capture-device slot -> recording level in dB
         "names": {},                      # strip key -> custom name
         "colors": {},                     # strip key -> "#rrggbb" (TotalMix's channel colours)
         "icons": {},                      # strip key -> icon name (theme.CHANNEL_ICONS)
@@ -349,6 +354,20 @@ def upgrade_state(st, selected=N_PAIRS - 1, strict=False):
     st["layouts"] = checked_layouts(st["layouts"])
     if not is_index(st["selected"], N_PAIRS):
         st["selected"] = selected
+    selections = st["strip_submix"]
+    st["strip_submix"] = ({k: p for k, p in selections.items()
+                           if isinstance(k, str) and len(k) <= len("play:") + len(str(N_PLAY - 1))
+                           and valid_key(k) and k.startswith(("in:", "play:"))
+                           and is_index(p, N_PAIRS)} if isinstance(selections, dict) else {})
+    levels = st["send_levels"]
+    st["send_levels"] = ({
+        k: {p: v for p, v in values.items() if isinstance(p, str) and p.isascii()
+            and p.isdigit() and len(p) <= len(str(N_PAIRS - 1)) and int(p) < N_PAIRS and is_num(v)
+            and FADER_MIN_DB <= v <= FADER_MAX_DB}
+        for k, values in levels.items()
+        if isinstance(k, str) and len(k) <= len("play:") + len(str(N_PLAY - 1))
+        and valid_key(k) and k.startswith(("in:", "play:")) and isinstance(values, dict)
+    } if isinstance(levels, dict) else {})
     st["tab"] = 1 if st["tab"] == 1 else 0
     if not is_index(st["active_slot"], N_SLOTS):
         st["active_slot"] = None
@@ -506,7 +525,7 @@ def get_strip_db(st, key):
     if kind == "out":
         g = st["out"][idx]["gain"]
     else:
-        g = st["sends"][kind][idx][submix_of(st, st["selected"])][0]
+        g = st["sends"][kind][idx][strip_submix(st, key)][0]
     return NEG_INF if g is None else g
 
 
@@ -517,7 +536,7 @@ def set_strip_db(st, key, db):
         st["out"][idx]["gain"] = val
     else:
         for c in strip_channels(st, kind, idx):
-            st["sends"][kind][c][submix_of(st, st["selected"])][0] = val
+            st["sends"][kind][c][strip_submix(st, key)][0] = val
 
 
 def display_name(st, key, standard):
@@ -600,6 +619,11 @@ def group_follow(st, key, old_db, new_db):
 def submix_of(st, pair):
     """The pair whose sends pair plays: the one it mirrors, or itself."""
     return st["mirror"].get(strip_key("out", pair), pair)
+
+
+def strip_submix(st, key):
+    """The actual send pair edited by this source strip."""
+    return submix_of(st, st.get("strip_submix", {}).get(key, st["selected"]))
 
 
 def copy_mix(st, pair):
@@ -687,7 +711,7 @@ def trim_sends(st, key, old_db, new_db):
         set_strip_db(st, key, new_db)
     delta = new_db - old_db
     chans = strip_channels(st, kind, idx)
-    sel = submix_of(st, st["selected"])
+    sel = strip_submix(st, key)
     own = st["unlinked"].get(key) if len(chans) == 2 else None
     rows = [(row, sel) for row in (st["sends"][kind][c] for c in chans)]
     rows += [(row, None) for row in own["sends"]] if own else []

@@ -31,8 +31,8 @@ class MixWindowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
-        from openface_mixer import app, remote_link
-        cls.app_module, cls.remote_link = app, remote_link
+        from openface_mixer import app
+        cls.app_module = app
         cls.qt = QApplication.instance() or QApplication(["test"])
 
     def setUp(self):
@@ -45,12 +45,11 @@ class MixWindowTest(unittest.TestCase):
         patches = [
             mock.patch.object(config, "CONFIG_DIR", self.dir / "config"),
             mock.patch.object(config, "UI_FILE", self.dir / "config" / "ui.json"),
-            mock.patch.object(self.remote_link, "AUTOSTART_DIR", self.dir / "autostart"),
             mock.patch.object(app.ArcLink, "try_open", lambda self: None),   # no ARC USB
             mock.patch.multiple(
                 engine.Engine, status=lambda self: None, outdated=lambda self: False,
                 attach=lambda self: False, start=lambda self: (True, ""),
-                stop=lambda self: None),
+                stop=lambda self: None, exit_when_idle=lambda self, enabled: None),
             mock.patch.multiple(
                 app.MainWindow, poll_hw=lambda self: None, poll_profile=lambda self: None,
                 poll_pw_clock=lambda self: None, ensure_engine=lambda self: None),

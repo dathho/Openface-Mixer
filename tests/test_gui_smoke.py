@@ -31,10 +31,9 @@ def pump(app):
 
 def exercise(app, w, check):
     """Click through one device's window. check(condition, what) records a failure."""
-    from PySide6.QtWidgets import QMenu, QPushButton
+    from PySide6.QtWidgets import QPushButton
     from openface_mixer import arc, engine, updater
     from openface_mixer.channel_settings import ChannelSettings
-    from openface_mixer.remote_link import autostart_file
 
     dev = w.dev
     w.show()
@@ -63,13 +62,8 @@ def exercise(app, w, check):
     w.show()
     pump(app)
     check(all(t.isActive() for t in polls), "a poll did not start again when shown")
-    # the engine is enabled for login once it reports its interface, not before
-    w.poll_engine()
-    check(w.engine.enabled == 0, "the engine was enabled before the interface was seen")
-    w.engine.hw = "active"
-    w.poll_engine()
-    w.poll_engine()
-    check(w.engine.enabled == 1, f"the engine was enabled {w.engine.enabled} times")
+    check(not hasattr(w, "desktop_strip") and hasattr(w.settings, "desktop_audio_menu"),
+          "the desktop audio output selector is missing")
     # what the other timers do, and every engine state the Status section explains
     w.poll_hw()
     w.poll_profile()
@@ -89,33 +83,6 @@ def exercise(app, w, check):
     w.settings.pw_rate.setCurrentIndex(2)
     w.settings.pw_rate.activated.emit(2)
     pump(app)
-    # a desktop output and input added from the strip menus, and removed again
-    def desktop(strip, pick):
-        menu = QMenu()
-        w.desktop_menu(menu, strip)
-        found = [a for a in menu.actions() if a.text().startswith(pick) and a.isEnabled()]
-        for action in found:
-            action.trigger()
-        menu.deleteLater()
-        pump(app)
-        return found
-
-    before = list(w.st["sinks"])
-    for row in (w.row_play, w.row_in):
-        strip = next((s for s in reversed(row.strips) if desktop(s, "Add desktop")), None)
-        check(strip and len(w.st["sinks"]) == len(before) + 1,
-              f"no desktop output or input added in {row.title}")
-        if strip:
-            desktop(strip, "Remove desktop")
-    check(w.st["sinks"] == before, f"the desktop outputs and inputs: {w.st['sinks']}")
-    # the login entry names the command by its full path (or as found on PATH in a checkout)
-    w.remote_panel.autostart.click()
-    entry = autostart_file(dev.key)
-    check(entry.is_file() and f'" --background --device {dev.key}\n' in entry.read_text(),
-          "the login entry was not written")
-    w.remote_panel.autostart.click()
-    check(not entry.exists(), "the login entry was not removed")
-
     strips = [w.row_in.strips[0], w.row_out.strips[0]]
     if dev.fx is not None:                          # EQ, Dynamics, Reverb / Echo, Room EQ
         for strip in strips:
@@ -275,7 +242,6 @@ def drive(home):
         process."""
         rate = 48000
         hw = "no-device"
-        enabled = 0
 
         def attach(self):
             return False                # no shared memory: the writes do nothing
@@ -297,8 +263,8 @@ def drive(home):
         def stop(self):
             pass
 
-        def enable(self):
-            self.enabled += 1
+        def exit_when_idle(self, enabled):
+            pass
 
     def no_subprocess(*_args, **_kwargs):
         raise OSError("the smoke test runs no other programs")

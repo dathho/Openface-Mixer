@@ -4,9 +4,9 @@ import html
 import threading
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
+    QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QMessageBox,
     QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -17,7 +17,7 @@ from .hardware import (
     FORCE_QUANTUM, FORCE_RATE, PW_QUANTA, PW_RATES, Hardware, pw_clock, set_card_profile,
     set_pw_clock,
 )
-from .model import CONTROL_ROOM_VIEW, N_SLOTS, speed_mode
+from .model import CONTROL_ROOM_VIEW, N_SLOTS
 from .theme import SANS, Section, caption_html, font, key_label, px
 
 # Every keyboard shortcut, by where it works: (where, ((keys, what they do), ...)). The list at
@@ -94,6 +94,46 @@ def light(color, text=""):
     return f"<span style='color:{color}'>●</span>" + (text and f"&nbsp;{text}")
 
 
+def desktop_audio_status(dev, st, status):
+    """Status and per-selection hardware links, not application connections."""
+    entries = []
+    for port in st["desktop_capture"]:
+        ch, stereo = port["ch"], port["stereo"]
+        name = dev.pair_label("in", ch, 1) if stereo else dev.chan_label("in", ch, 1)
+        original = sinks.capture_identity(port) // 2
+        if original != ch:
+            identity = (dev.pair_label("in", original, 1) if stereo
+                        else dev.chan_label("in", original, 1))
+            name += f" (device {identity})"
+        entries.append(("Input", name, "desktop_capture_links", sinks.capture_identity(port)))
+    for ch in st["desktop_playback"]:
+        pcm = dev.pcm_channels("play", 1).index(ch)
+        entries.append(("Output", dev.pair_label("play", ch, 1), "desktop_play_links", pcm // 2))
+    if not entries:
+        return light(OFF, "None selected"), "No Desktop Audio hardware ports selected."
+
+    known = bool(status and status["processing"] and status.get("pipewire") and
+                 "desktop_play_links" in status and "desktop_capture_links" in status)
+    lines, linked = [], 0
+    for kind, name, key, bit in entries:
+        is_linked = known and bool(status[key][bit // 32] & (1 << (bit % 32)))
+        linked += is_linked
+        lines.append(f"{kind}: {name} — {'Linked' if is_linked else 'Not linked' if known else 'Unknown'}")
+    if not status:
+        value = light(RED, "Engine stopped")
+    elif not status["processing"]:
+        value = light(RED, "Engine not responding")
+    elif not status.get("pipewire"):
+        value = light(RED, "PipeWire unavailable")
+    elif not known:
+        value = light(OFF, "Link status unavailable")
+    elif linked == len(entries):
+        value = light(CYAN, "Linked")
+    else:
+        value = light(RED, f"{linked} of {len(entries)} linked")
+    return value, "Desktop Audio hardware links:\n" + "\n".join(lines)
+
+
 def hw_color(state):
     """The light of an engine hardware state (engine.HW_STATES), here and in the top bar."""
     return {"active": CYAN, "starting": OFF}.get(state, RED)
@@ -146,35 +186,6 @@ def read_failure(hw, short):
     if hw.error == "timeout":
         return "amixer did not answer", ""
     return "Can't read settings", hw.error or "The card's ALSA controls are not the expected ones."
-
-
-def desktop_audio(dev, lst, status):
-    """The Desktop audio row of STATUS: (value, tooltip), from the engine's status
-    (Engine.status()) and the device's sinks and sources (st["sinks"])."""
-    mode = speed_mode(status.get("rate"))
-
-    def where(e):
-        kind = sinks.kind_of(e)
-        label = (dev.pair_label if e["stereo"] else dev.chan_label)(kind, e["ch"], mode)
-        return f"{'playback' if kind == 'play' else 'input'} {label}"
-
-    here = [e for e in lst if sinks.pcm_map(dev, e)[(1, 2, 4).index(mode)][0] >= 0]
-    tip = "<br>".join(html.escape(f"{sinks.description(e['name'])}: " + (
-        where(e) if e in here else "not at this sample rate")) for e in lst)
-    if not status.get("pipewire", True):
-        return light(OFF, "PipeWire not running"), (
-            "The hardware mixer works without PipeWire. The desktop outputs and inputs come "
-            "back when it starts.")
-    if not here:
-        return light(OFF, "None at this rate" if lst else "None"), tip or (
-            "Right-click a playback or input channel to add one.")
-    made = status.get("pw_nodes", len(here))
-    linked = status.get("pw_linked", made if status["sink_linked"] else 0)
-    if made and linked == made:
-        return (f"Linked to {where(here[0])}" if made == 1 else f"{made} linked"), tip
-    short = dev.name.replace("RME ", "")
-    return light(RED, f"Not linked to the {short}" if not linked else
-                 f"{linked} of {made} linked"), tip
 
 
 def write_failure(why, dev, tool="amixer"):
@@ -334,6 +345,7 @@ class ChannelBox(QComboBox):
 class SettingsPanel(QWidget):
     device_selected = Signal(str)    # device key
     hw_changed = Signal()            # a device setting (Fireface) changed in st["hw"]
+    desktop_audio_changed = Signal() # selected desktop audio ports changed
     notice = Signal(str)             # a short message for the window to show
     card_chosen = Signal()           # another card of the model (HDSPe): the engine restarts
     shown_changed = Signal()         # a SHOW option changed st["hidden"]
@@ -382,9 +394,9 @@ class SettingsPanel(QWidget):
         el = QGridLayout(eng)
         if dev.key == "digiface":
             self._build_card_profile(el)
-        self.hw_label, self.routes_label, self.eng_label, self.sink_label = (
+        self.hw_label, self.routes_label, self.eng_label, self.desktop_audio_label = (
             self._status_row(el, key) for key in ("Hardware mixer", "Routes", "Engine",
-                                                  "Desktop audio"))
+                                                  "Desktop Audio"))
         self.status_note = QLabel()
         self.status_note.setObjectName("note")
         self.status_note.setWordWrap(True)
@@ -410,6 +422,7 @@ class SettingsPanel(QWidget):
         else:
             self._build_digiface(lay)
         self._build_pw_clock(self.clock_grid)
+        self._build_desktop_audio(lay)
         self._control_room_at = lay.count()   # add_control_room() slots its section here
 
         self._build_ui_scale(lay, ui_scale)
@@ -420,10 +433,126 @@ class SettingsPanel(QWidget):
         eng.setToolTip(
             f"All mixing happens in the {dev.name}'s own DSP, like TotalMix: input monitoring "
             "has no added latency and the mix keeps running with the computer idle or the "
-            "engine stopped.\n\nDesktop audio: the outputs and inputs apps play to and record "
-            "from. Right-click a playback channel to add a desktop output on it, or an input "
-            "channel to add a desktop input.")
+            "engine stopped.")
         lay.addStretch()
+
+    def _build_desktop_audio(self, lay):
+        box = Section("DESKTOP AUDIO")
+        grid = QGridLayout(box)
+        grid.addWidget(key_label("Hardware outputs"), 1, 0)
+        self.desktop_audio_menu = QMenu(self)
+        self.desktop_audio_none_action = QAction("None", self)
+        self.desktop_audio_none_action.triggered.connect(self._desktop_audio_none)
+        self.desktop_audio_menu.addAction(self.desktop_audio_none_action)
+        self.desktop_audio_menu.addSeparator()
+        self.desktop_audio_actions = {}
+        selected = set(self.st.get("desktop_playback", []))
+        for ch in sinks.playback_pairs(self.dev):
+            label = self.dev.pair_label("play", ch, 1)
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.setData(ch)
+            action.setChecked(ch in selected)
+            action.toggled.connect(lambda on, pair=ch: self._desktop_audio_toggled(pair, on))
+            self.desktop_audio_menu.addAction(action)
+            self.desktop_audio_actions[ch] = action
+        self.desktop_audio_btn = QToolButton()
+        self.desktop_audio_btn.setPopupMode(QToolButton.InstantPopup)
+        self.desktop_audio_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.desktop_audio_btn.setMenu(self.desktop_audio_menu)
+        self.desktop_audio_btn.setToolTip(
+            "Create one virtual Openface playback device with ports for the selected output pairs. "
+            "Its ports connect to the selected RME playback channels. Selections also appear "
+            "on the application routing block; changing them disconnects its application links.")
+        grid.addWidget(self.desktop_audio_btn, 1, 1)
+        grid.addWidget(key_label("Hardware inputs"), 0, 0)
+        self.desktop_capture_menu = QMenu(self)
+        self.desktop_capture_none_action = QAction("None", self)
+        self.desktop_capture_none_action.triggered.connect(self._desktop_capture_none)
+        self.desktop_capture_menu.addAction(self.desktop_capture_none_action)
+        selected_capture = {(sinks.capture_identity(p) // 2, p["stereo"])
+                            for p in self.st["desktop_capture"]}
+        self.desktop_capture_actions = {}
+        for title, choices in zip(("Mono", "Stereo"), sinks.capture_choices(self.dev)):
+            menu = self.desktop_capture_menu.addMenu(title)
+            for ch, stereo in choices:
+                label = (self.dev.pair_label("in", ch, 1) if stereo else
+                         self.dev.chan_label("in", ch, 1))
+                action = QAction(label, self)
+                action.setCheckable(True)
+                action.setChecked((ch, stereo) in selected_capture)
+                action.toggled.connect(
+                    lambda on, ch=ch, stereo=stereo: self._desktop_capture_toggled(ch, stereo, on))
+                menu.addAction(action)
+                self.desktop_capture_actions[(ch, stereo)] = action
+        self.desktop_capture_btn = QToolButton()
+        self.desktop_capture_btn.setPopupMode(QToolButton.InstantPopup)
+        self.desktop_capture_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.desktop_capture_btn.setMenu(self.desktop_capture_menu)
+        self.desktop_capture_btn.setToolTip(
+            "Expose selected hardware capture channels as separate desktop input devices. "
+            "The choices identify the devices; their hardware sources can be changed on the "
+            "Desktop Audio input strips. Adding or removing devices disconnects application "
+            "links on the routing block.")
+        grid.addWidget(self.desktop_capture_btn, 0, 1)
+        grid.setColumnStretch(1, 1)
+        self._refresh_desktop_audio_button()
+        self._refresh_desktop_capture_button()
+        lay.addWidget(box)
+
+    def _desktop_audio_toggled(self, ch, checked):
+        if checked:
+            self.st["desktop_playback"] = sorted(
+                {*self.st.get("desktop_playback", []), ch})
+        else:
+            self.st["desktop_playback"] = [
+                pair for pair in self.st.get("desktop_playback", []) if pair != ch]
+        self._refresh_desktop_audio_button()
+        self.desktop_audio_changed.emit()
+
+    def _desktop_audio_none(self):
+        self.st["desktop_playback"] = []
+        for action in self.desktop_audio_actions.values():
+            action.blockSignals(True)
+            action.setChecked(False)
+            action.blockSignals(False)
+        self._refresh_desktop_audio_button()
+        self.desktop_audio_changed.emit()
+
+    def _refresh_desktop_audio_button(self):
+        labels = [action.text() for action in self.desktop_audio_actions.values()
+                  if action.isChecked()]
+        self.desktop_audio_btn.setText(", ".join(labels) if labels else "None")
+        available = len(self.st.get("desktop_playback", [])) < sinks.MAX_DESKTOP_PAIRS
+        for action in self.desktop_audio_actions.values():
+            action.setEnabled(action.isChecked() or available)
+
+    def _desktop_capture_toggled(self, ch, stereo, checked):
+        selected = [p for p in self.st["desktop_capture"]
+                    if sinks.capture_identity(p) != sinks.capture_slot(ch, stereo)]
+        if checked:
+            selected.append({"ch": ch, "stereo": stereo})
+        self.st["desktop_capture"] = sinks.checked_capture_ports(selected, self.dev)
+        self._refresh_desktop_capture_button()
+        self.desktop_audio_changed.emit()
+
+    def _desktop_capture_none(self):
+        self.st["desktop_capture"] = []
+        for action in self.desktop_capture_actions.values():
+            action.blockSignals(True)
+            action.setChecked(False)
+            action.blockSignals(False)
+        self._refresh_desktop_capture_button()
+        self.desktop_audio_changed.emit()
+
+    def _refresh_desktop_capture_button(self):
+        labels = [f"{action.text()} ({'stereo' if stereo else 'mono'})"
+                  for (_ch, stereo), action in self.desktop_capture_actions.items()
+                  if action.isChecked()]
+        self.desktop_capture_btn.setText(", ".join(labels) if labels else "None")
+        available = len(self.st["desktop_capture"]) < sinks.MAX_DESKTOP_SOURCES
+        for action in self.desktop_capture_actions.values():
+            action.setEnabled(action.isChecked() or available)
 
     def add_control_room(self, section):
         """The main window's Control Room section, between the device sections and Display."""
@@ -1248,12 +1377,13 @@ class SettingsPanel(QWidget):
     def update_hw_mixer(self, status, engine_error=None):
         """status: Engine.status() dict, or None if the engine is not running (engine_error:
         why it could not be started)."""
+        value, tip = desktop_audio_status(self.dev, self.st, status)
+        self.desktop_audio_label.setText(value)
+        self.desktop_audio_label.setToolTip(tip)
         if status is None:
             self.hw_label.setText("—")
             self.routes_label.setText("—")
             self.eng_label.setText(light(RED, "Stopped"))
-            self.sink_label.setText("—")
-            self.sink_label.setToolTip("")
             self.show_status_note(html.escape(engine_error) if engine_error else
                                   "The hardware keeps its last mix. Start the engine to "
                                   "change it.")
@@ -1272,10 +1402,6 @@ class SettingsPanel(QWidget):
             self.routes_label.setText("—")
         self.eng_label.setText(light(CYAN, "Running") if status["processing"] else
                                light(RED, "Not responding"))
-        value, tip = desktop_audio(
-            self.dev, self.st.get("sinks", sinks.default_list(self.dev)), status)
-        self.sink_label.setText(value)
-        self.sink_label.setToolTip(tip)
         self.show_status_note(note)
         self.eng_btn.setText("Restart engine")
 

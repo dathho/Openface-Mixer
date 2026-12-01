@@ -91,45 +91,31 @@ if ! cmp -s packaging/70-rme-fireface.rules "$RULE"; then
     fi
 fi
 
-# --- engine services. The GUI enables a device's engine once it has seen the interface. Here
-# the Digiface's is also enabled when one is connected, and every engine that runs or is
-# enabled is restarted so the upgrade takes effect.
-digiface_connected() {      # a Digiface USB on its standard firmware (engine/digiface_usb.c)
-    local vendor
-    for vendor in /sys/bus/usb/devices/*/idVendor; do
-        [ "$(cat "$vendor" 2>/dev/null)" = 2a39 ] || continue
-        case "$(cat "${vendor%idVendor}idProduct" 2>/dev/null)" in 3f8c | 3fa0) return 0 ;; esac
-    done
-    return 1
-}
+# --- engine services. Openface Mixer starts the selected engine when the app opens.
 DIGIFACE=openface-mixer-engine.service
-if digiface_connected; then
-    systemctl --user enable "$DIGIFACE"
-elif [ ! -e "$CONFIG/openface-mixer/state.json" ]; then
-    # Older installs enabled it for everyone. Without a saved Digiface mix it was never used:
-    # switch it off, with its playback sink that goes nowhere.
-    systemctl --user disable --now "$DIGIFACE" 2>/dev/null || true
-fi
-# Before 0.4.0 the engines were wanted by pipewire.service, so they never started without it:
-# enable them again, for the login itself.
-for link in "$UNIT_DIR"/pipewire.service.wants/openface-mixer-engine*.service; do
-    if [ -L "$link" ]; then
-        systemctl --user reenable "$(basename "$link")" || true
-    fi
-done
-units=$(systemctl --user list-units --plain --no-legend 'openface-mixer-engine*' | awk '{print $1}')
-if systemctl --user --quiet is-enabled "$DIGIFACE" 2>/dev/null; then
-    units="$units $DIGIFACE"
-fi
-# Also stops engines started by hand or by the GUI without systemd. Process names are cut to
-# 15 characters, so the full name would never match.
+units=$(
+    {
+        printf '%s\n' "$DIGIFACE"
+        systemctl --user list-units --all --plain --no-legend 'openface-mixer-engine*' |
+            awk '{print $1}' || true
+        for dir in "$UNIT_DIR/default.target.wants" "$UNIT_DIR/pipewire.service.wants"; do
+            for link in "$dir"/openface-mixer-engine*.service; do
+                if [ -L "$link" ]; then
+                    basename "$link"
+                fi
+            done
+        done
+    } | sort -u
+)
+while IFS= read -r unit; do
+    [ -n "$unit" ] && systemctl --user disable --now "$unit" 2>/dev/null || true
+done <<< "$units"
+rm -f "$UNIT_DIR"/default.target.wants/openface-mixer-engine*.service \
+      "$UNIT_DIR"/pipewire.service.wants/openface-mixer-engine*.service \
+      "$CONFIG"/autostart/openface-mixer-*.desktop
+# Also stops engines started without systemd. Process names are cut to 15 characters.
 pkill -u "$(id -u)" -x openface-mixer- 2>/dev/null || true
 systemctl --user daemon-reload
-# shellcheck disable=SC2086  # unit names have no spaces: one word each
-for unit in $(printf '%s\n' $units | sort -u); do
-    systemctl --user restart "$unit"
-done
 
 echo
 echo "Installed. Launch 'Openface Mixer' from your app menu or run: $PREFIX/bin/openface-mixer"
-echo "Tip: choose 'Openface Mixer Playback' as your output device to route desktop audio through the mixer."

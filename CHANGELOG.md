@@ -8,6 +8,25 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 ### New
 
 - *Update to: Desktop Audio preview* switches to the `desktop-audio` branch, to try the new Desktop Audio routing and recording controls before they come to `main`. Choose *Releases* or *Latest changes* to switch back.
+- The engine starts with Openface Mixer. On exit it stays running whenever Desktop Audio ports
+  are assigned, keeping the playback device available without active streams. Login autostart
+  is removed.
+- **Desktop Audio:** select **None** or multiple hardware output pairs to create named ports on
+  one virtual Openface playback device in PipeWire. Port paths start with `ofm:`; the device is
+  linked to the selected RME playback channels and does not claim default-output priority.
+  Selected output pairs have pinned playback-send strips in the Playback row; the Cntrl Rm
+  display toggle shows or hides them.
+  Standard channel positions let GNOME's speaker test test each selected pair.
+  The Status section reports hardware links for selected inputs and outputs, with details on hover.
+- **Desktop Audio inputs:** select hardware capture channels or stereo pairs to make separate
+  desktop recording devices. Their pinned Hardware Inputs strips control independent recording
+  gains on both desktop and application-routing paths. Their source selectors can share inputs
+  and preserve application connections when switching hardware sources. These stay available after the mixer
+  closes while selected.
+- **Application routing:** the Desktop Audio selections also appear on a separate duplex
+  PipeWire block. Hardware ports link automatically; application links are manual and must
+  be remade when devices are added or removed. Unchanged selections keep their hardware links, and
+  connection changes are batched to avoid needless retries during disconnects.
 
 ## 0.4.0 (2026-11-18)
 
@@ -24,7 +43,6 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 - Click a row's title (Hardware inputs, Playback, Hardware outputs) to fold that row to names and meters, so the other rows get longer faders. Click again to unfold. A folded row still shows what is soloed, muted or clipped, and which rows are folded is remembered per device.
 - A *Keyboard shortcuts* list at the bottom of the settings, and the same list in the README.
 - Control room: set the Dim amount and the Talkback dim amount, send talkback to further outputs with *Talkback to*, and set Main Out to a stored listening level with *Recall*.
-- Control Room faders for Main Out, Speaker B and Phones mirror their assigned output level and mute. Choose **None** for an unassigned output or hide the Control Room section with **Display → Show → Ctl Rm**.
 - Control room: up to four Phones outputs. With two or more, the ARC USB's two Phones keys select the first and the second.
 - Meters show the RMS level as a bright bar inside a dimmer peak bar, as TotalMix does, on interfaces that report it (Digiface, 802 over USB, UCX II, and HDSPe inputs and playback). Untick *Show RMS level* in Display for peak only.
 - Display: *Peak hold* sets how long the peak line stays (0.5 to 9.9 seconds), and on HDSPe cards *Clip after* sets how many full-scale samples in a row light the clip light. Both are kept for this computer.

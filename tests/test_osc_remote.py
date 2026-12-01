@@ -157,6 +157,10 @@ class ApplyTest(unittest.TestCase):
         self.assertTrue(cr.control_room(st)["dim"])
         self.assertEqual(apply(st, "/controlroom/dim", 1.0).kind, "ignored")    # already on
         self.assertEqual(apply(st, "/controlroom/speakerb", 1.0).kind, "ignored")  # no pair set
+        cr.control_room(st)["main"] = cr.NO_PAIR
+        self.assertEqual(apply(st, "/controlroom/dim", 0.0).kind, "ignored")
+        self.assertEqual(apply(st, "/controlroom/mainmono", 1.0).kind, "ignored")
+        cr.control_room(st)["main"] = 0
         apply(st, "/controlroom/mainmono", 1)
         self.assertTrue(cr.control_room(st)["mono"])
 

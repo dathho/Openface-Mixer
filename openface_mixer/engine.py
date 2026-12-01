@@ -10,17 +10,18 @@ from pathlib import Path
 
 from .config import CACHE_DIR, N_DEV_CMD
 from .devices import DEFAULT
-from .model import N_OUT, N_SRC
+from .model import N_IN, N_OUT, N_PLAY, N_SRC
 
 ENGINE_BINARY = "openface-mixer-engine"
 
 # Must match struct ofm_shm in engine/shm_layout.h
 SHM_MAGIC = 0x584D464F
-SHM_VERSION = 10
+SHM_VERSION = 17
 HDR_SIZE = 64
 HDR_MAGIC, HDR_VERSION, HDR_N_SRC, HDR_N_OUT, HDR_HEARTBEAT, HDR_RATE, HDR_PID = 0, 1, 2, 3, 4, 5, 6
 HDR_HW_STATE, HDR_HW_NODES, HDR_HW_LEVELS, HDR_SINK_LINKED, HDR_DEV_STATUS = 7, 8, 9, 10, 11
 HDR_DEV_STATUS2, HDR_GUI_HEARTBEAT = 12, 13
+HDR_EXIT_WHEN_IDLE = 14
 OFF_GAIN = HDR_SIZE
 OFF_OUT_GAIN = OFF_GAIN + N_OUT * N_SRC * 4
 OFF_PEAK_SRC = OFF_OUT_GAIN + N_OUT * 4
@@ -33,7 +34,11 @@ OFF_OVER_SRC = OFF_RMS_OUT + N_OUT * 4
 OFF_OVER_OUT = OFF_OVER_SRC + N_SRC * 4
 # the PipeWire block of version 9: pw_reload (the GUI's), pw_connected, pw_nodes, pw_linked
 OFF_PW = OFF_OVER_OUT + N_OUT * 4
-SHM_SIZE = OFF_PW + 4 * 4
+OFF_CAPTURE_GAIN = OFF_PW + 4 * 4
+DESKTOP_PLAY_WORDS = (N_PLAY + 63) // 64
+DESKTOP_CAPTURE_WORDS = (N_IN * 2 + 31) // 32
+OFF_DESKTOP_LINKS = OFF_CAPTURE_GAIN + N_IN * 2 * 4
+SHM_SIZE = OFF_DESKTOP_LINKS + (DESKTOP_PLAY_WORDS + DESKTOP_CAPTURE_WORDS) * 4
 
 # hw_state values (DFU_STATE_* in engine/digiface_usb.h)
 HW_STATES = ("starting", "no-device", "no-access", "busy", "active", "no-nodes", "error",
@@ -49,6 +54,8 @@ class Engine:
         self.m = None
         self._last_hb = None
         self._last_hb_time = 0.0
+        self._started = False
+        self._process = None
 
     def attach(self):
         if self.m is not None:
@@ -105,6 +112,8 @@ class Engine:
             return None
         h = self.header()
         _reload, pw, made, linked = struct.unpack_from("<4I", self.m, OFF_PW)
+        links = struct.unpack_from(
+            f"<{DESKTOP_PLAY_WORDS + DESKTOP_CAPTURE_WORDS}I", self.m, OFF_DESKTOP_LINKS)
         now = time.monotonic()
         if h[HDR_HEARTBEAT] != self._last_hb:
             self._last_hb, self._last_hb_time = h[HDR_HEARTBEAT], now
@@ -112,8 +121,9 @@ class Engine:
             "processing": now - self._last_hb_time < 1.0,
             "rate": h[HDR_RATE],
             "sink_linked": bool(h[HDR_SINK_LINKED]),
-            # PipeWire: connected, and how many desktop sinks and sources are made and linked
             "pipewire": bool(pw), "pw_nodes": made, "pw_linked": linked,
+            "desktop_play_links": links[:DESKTOP_PLAY_WORDS],
+            "desktop_capture_links": links[DESKTOP_PLAY_WORDS:],
             "hw": HW_STATES[h[HDR_HW_STATE]] if h[HDR_HW_STATE] < len(HW_STATES) else "error",
             "hw_nodes": h[HDR_HW_NODES], "hw_levels": bool(h[HDR_HW_LEVELS]),
             "dev_status": h[HDR_DEV_STATUS], "dev_status2": h[HDR_DEV_STATUS2],
@@ -133,11 +143,23 @@ class Engine:
             self.m[OFF_DEV_CMD:OFF_DEV_CMD + N_DEV_CMD * 4] = struct.pack(f"<{N_DEV_CMD}I", *cmds)
             self.m[OFF_DEV_CONFIG:OFF_DEV_CONFIG + 4] = struct.pack("<I", config)
 
+    def write_capture_gain(self, slot, gain):
+        if self.attach() and self.pid_alive():
+            struct.pack_into("<f", self.m, OFF_CAPTURE_GAIN + slot * 4, gain)
+
     def reload_sinks(self):
         """Tell the engine to read sinks.conf again (config.save_sinks wrote it)."""
         if self.attach():
             n, = struct.unpack_from("<I", self.m, OFF_PW)
             struct.pack_into("<I", self.m, OFF_PW, (n + 1) & 0xFFFFFFFF)
+
+    def exit_when_idle(self, enabled):
+        """Ask the running engine to exit when no desktop ports or playback links remain."""
+        if self.pid_alive():
+            struct.pack_into("<I", self.m, 4 * HDR_EXIT_WHEN_IDLE, int(enabled))
+        elif enabled and self._started:
+            return self.stop()  # cancel an engine which has not published its segment yet
+        return None
 
     def read_peaks(self):
         """Returns (source peaks, output peaks, source RMS, output RMS, source overs, output
@@ -156,12 +178,15 @@ class Engine:
         self.m[OFF_RMS_SRC:OFF_PW] = bytes(OFF_PW - OFF_RMS_SRC)
         return got
 
-    # ---- process management: prefer the systemd user service, fall back to spawning
+    # ---- process management
+    @staticmethod
+    def checkout_binary():
+        """A checkout runs its own build, rather than a potentially older installed service."""
+        root = Path(__file__).resolve().parent.parent
+        return str(root / "engine" / ENGINE_BINARY) if (root / ".git").exists() else None
+
     @staticmethod
     def binary():
-        repo_build = Path(__file__).resolve().parent.parent / "engine" / ENGINE_BINARY
-        if repo_build.is_file() and os.access(repo_build, os.X_OK):
-            return str(repo_build)
         return shutil.which(ENGINE_BINARY)
 
     def has_service(self):
@@ -169,39 +194,57 @@ class Engine:
                               capture_output=True).returncode == 0
 
     def start(self):
-        if self.has_service():
-            subprocess.run(["systemctl", "--user", "start", self.dev.service],
-                           capture_output=True)
+        b = self.checkout_binary()
+        if b:
+            if not Path(b).is_file() or not os.access(b, os.X_OK):
+                return False, f"{b} not found or not executable - run 'make engine' first"
+        elif self.has_service():
+            try:
+                p = subprocess.run(["systemctl", "--user", "start", self.dev.service],
+                                   capture_output=True, text=True)
+            except OSError as e:
+                return False, f"Could not start engine: {e}"
+            if p.returncode:
+                return False, p.stderr.strip() or f"Could not start {self.dev.service}"
+            self._started = True
             return True, "started via systemd"
-        b = self.binary()
+        else:
+            b = self.binary()
         if not b:
             return False, f"{ENGINE_BINARY} not found - run 'make install' or 'make' first"
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        log = open(CACHE_DIR / f"engine-{self.dev.key}.log", "ab")
-        subprocess.Popen([b, "--device", self.dev.key], stdout=log, stderr=log,
-                         stdin=subprocess.DEVNULL, start_new_session=True)
-        return True, f"started {b}"
-
-    def enable(self):
-        """Start the engine at every login from now on, so it restores the device's mix. For
-        once the interface has been seen: nobody gets an engine and a playback sink for a
-        device they don't have."""
-        def systemctl(verb):
-            return subprocess.run(["systemctl", "--user", verb, self.dev.service],
-                                  capture_output=True, timeout=5).returncode
         try:
-            if systemctl("is-enabled"):     # enabling again would make systemd reload its units
-                systemctl("enable")
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            with open(CACHE_DIR / f"engine-{self.dev.key}.log", "ab") as log:
+                self._process = subprocess.Popen([b, "--device", self.dev.key],
+                                                 stdout=log, stderr=log,
+                                                 stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            return False, f"Could not start engine: {e}"
+        self._started = True
+        return True, f"started {b}"
 
     def stop(self):
         if self.has_service():
-            subprocess.run(["systemctl", "--user", "stop", self.dev.service])
-            return
-        pid = self.pid()    # also an older engine's: the new one can't start beside it
+            try:
+                p = subprocess.run(["systemctl", "--user", "stop", self.dev.service],
+                                   capture_output=True, text=True)
+            except OSError as e:
+                return f"Could not stop engine service: {e}"
+            if p.returncode:
+                return p.stderr.strip() or f"Could not stop {self.dev.service}"
+        pid = self.pid()    # may be a standalone engine, even when a service is installed
         if pid:
             try:
                 os.kill(pid, 15)
-            except OSError:
+            except ProcessLookupError:
                 pass
+            except OSError as e:
+                return f"Could not stop engine: {e}"
+        elif self._process is not None and self._process.poll() is None:
+            try:
+                self._process.terminate()
+            except ProcessLookupError:
+                pass
+            except OSError as e:
+                return f"Could not stop engine: {e}"
+        return None

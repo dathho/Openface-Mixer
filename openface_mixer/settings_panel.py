@@ -457,6 +457,7 @@ class SettingsPanel(QWidget):
             self.desktop_audio_menu.addAction(action)
             self.desktop_audio_actions[ch] = action
         self.desktop_audio_btn = QToolButton()
+        self.desktop_audio_btn.setFont(font(size=9))
         self.desktop_audio_btn.setPopupMode(QToolButton.InstantPopup)
         self.desktop_audio_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.desktop_audio_btn.setMenu(self.desktop_audio_menu)
@@ -486,6 +487,7 @@ class SettingsPanel(QWidget):
                 menu.addAction(action)
                 self.desktop_capture_actions[(ch, stereo)] = action
         self.desktop_capture_btn = QToolButton()
+        self.desktop_capture_btn.setFont(font(size=9))
         self.desktop_capture_btn.setPopupMode(QToolButton.InstantPopup)
         self.desktop_capture_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.desktop_capture_btn.setMenu(self.desktop_capture_menu)

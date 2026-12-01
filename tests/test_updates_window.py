@@ -25,10 +25,13 @@ class UpdatesWindowTest(WindowCase):
                                  for f in (updater.check, updater.update))
         cls.ask, cls.warning = mock.Mock(), mock.Mock()
         cls.restarts = []
+        cls.on_branch = "main"
         for patch in (mock.patch.object(updater, "install_source", lambda: SOURCE),
                       mock.patch.object(updater, "version_text", lambda source: VERSION),
                       mock.patch.object(updater, "check", cls.check),
                       mock.patch.object(updater, "update", cls.update),
+                      # the checkout is on main unless a test says otherwise
+                      mock.patch.object(updater, "branch_of", lambda src: cls.on_branch),
                       mock.patch.object(settings_panel, "ask", cls.ask),
                       mock.patch.object(settings_panel.QMessageBox, "warning", cls.warning),
                       mock.patch.object(app.MainWindow, "restart_app",
@@ -47,7 +50,8 @@ class UpdatesWindowTest(WindowCase):
             stand_in.side_effect = None
         self.check.return_value = (None, [])
         del self.restarts[:]
-        self.panel._show_pending(None, [], quiet=True)
+        type(self).on_branch = "main"
+        self.panel._show_pending(None, [], None, quiet=True)
         self.panel.auto_check.setChecked(True)
         self.panel.channel.setCurrentIndex(0)
         config.save_ui(update_channel="releases")
@@ -86,7 +90,7 @@ class UpdatesWindowTest(WindowCase):
         self.assertEqual(p.version_label.text(), VERSION)
         self.assertEqual(p.update_label.text(), p.UPDATE_PROMPT)
         self.assertEqual([p.channel.itemText(i) for i in range(p.channel.count())],
-                         ["Releases", "Latest changes"])
+                         ["Releases", "Latest changes", "Desktop Audio preview"])
         self.assertEqual(p.channel.currentData(), "releases")
         self.assertTrue(p.auto_check.isChecked())
         for control in (p.version_label, p.update_label, p.channel, p.auto_check, p.update_btn):
@@ -97,7 +101,7 @@ class UpdatesWindowTest(WindowCase):
         self.panel._startup_check()
         self.assertEqual(self.panel.update_label.text(), "Checking…")
         self.idle()
-        self.check.assert_called_once_with(*SOURCE, releases=True, quiet=True)
+        self.check.assert_called_once_with(*SOURCE, releases=True, quiet=True, branch="main")
         self.assertEqual(self.panel.update_label.text(), self.panel.UPDATE_PROMPT)
         self.assertEqual(self.panel.update_btn.text(), "Check for updates")
         self.assertEqual(self.gear(), self.plain_gear)
@@ -135,12 +139,12 @@ class UpdatesWindowTest(WindowCase):
         self.ask.return_value = True
         self.panel.update_btn.click()
         self.wait(lambda: self.restarts)
-        self.update.assert_called_once_with(SOURCE[0], releases=True)
+        self.update.assert_called_once_with(SOURCE[0], releases=True, branch="main")
 
     def test_the_check_button_says_what_it_found(self):
         self.panel.update_btn.click()
         self.idle()
-        self.check.assert_called_once_with(*SOURCE, releases=True, quiet=False)
+        self.check.assert_called_once_with(*SOURCE, releases=True, quiet=False, branch="main")
         self.assertEqual(self.panel.update_label.text(), "Openface Mixer is up to date.")
         self.assertEqual(self.gear(), self.plain_gear)
         self.check.return_value = (None, [f"change {n}" for n in range(7)])   # no release yet
@@ -190,7 +194,7 @@ class UpdatesWindowTest(WindowCase):
         self.check.return_value = (None, [])
         self.choose_channel(1)
         self.assertEqual(self.saved()["update_channel"], "latest")
-        self.check.assert_called_once_with(*SOURCE, releases=False, quiet=False)
+        self.check.assert_called_once_with(*SOURCE, releases=False, quiet=False, branch="main")
         self.assertEqual(self.panel.update_label.text(), "Openface Mixer is up to date.")
         self.assertEqual(self.panel.update_btn.text(), "Check for updates")
         self.assertEqual(self.gear(), self.plain_gear)       # the release is no longer offered
@@ -201,9 +205,42 @@ class UpdatesWindowTest(WindowCase):
         self.ask.return_value = True
         self.panel.update_btn.click()
         self.wait(lambda: self.restarts)
-        self.update.assert_called_once_with(SOURCE[0], releases=False)
+        self.update.assert_called_once_with(SOURCE[0], releases=False, branch="main")
         self.choose_channel(0)
         self.assertEqual(self.saved()["update_channel"], "releases")
+
+    def test_a_preview_switches_branches_and_back(self):
+        self.choose_channel(2)
+        self.assertEqual(self.saved()["update_channel"], "desktop-audio")
+        self.check.assert_called_once_with(*SOURCE, releases=False, quiet=False,
+                                           branch="desktop-audio")
+        self.assertIn("desktop-audio branch", self.panel.update_label.text())
+        self.assertEqual(self.panel.update_btn.text(), "Switch and restart…")
+        self.assertNotEqual(self.gear(), self.plain_gear)
+        self.ask.return_value = True
+        self.panel.update_btn.click()
+        self.wait(lambda: self.restarts)
+        self.assertIn("work in progress", self.ask.call_args[0][2])
+        self.update.assert_called_once_with(SOURCE[0], releases=False, branch="desktop-audio")
+        self.assertEqual(self.new_panel().channel.currentData(), "desktop-audio")
+        # on the preview now, as the restarted app is: its new changes are an ordinary update
+        type(self).on_branch = "desktop-audio"
+        self.panel._show_pending(None, [], None, quiet=True)
+        self.check.return_value = (None, ["Recording controls"])
+        self.panel.update_btn.click()
+        self.idle()
+        self.assertIn("1 update(s) on GitHub", self.panel.update_label.text())
+        self.assertEqual(self.panel.update_btn.text(), "Update and restart…")
+        # and back to main, which has nothing the preview lacks: still a switch
+        self.update.reset_mock()
+        del self.restarts[:]
+        self.check.return_value = (None, [])
+        self.choose_channel(1)
+        self.assertEqual(self.panel.update_label.text(), "Switches to the main branch.")
+        self.panel.update_btn.click()
+        self.wait(lambda: self.restarts)
+        self.assertNotIn("work in progress", self.ask.call_args[0][2])
+        self.update.assert_called_once_with(SOURCE[0], releases=False, branch="main")
 
     def test_the_wheel_scrolls_past_the_channel_and_leaves_it(self):
         from PySide6.QtWidgets import QScrollArea
@@ -227,7 +264,7 @@ class UpdatesWindowTest(WindowCase):
         waiting = []
         panel.update_waiting.connect(waiting.append)
         self.wait(lambda: waiting)
-        self.check.assert_called_once_with(*SOURCE, releases=True, quiet=True)
+        self.check.assert_called_once_with(*SOURCE, releases=True, quiet=True, branch="main")
         self.assertEqual(waiting, [True])
         self.assertEqual(self.gear(), self.plain_gear)       # not this window's panel
 

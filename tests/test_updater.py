@@ -50,13 +50,90 @@ class UpdaterTest(unittest.TestCase):
         git(self.up, "tag", "-f", name, *at)
         git(self.up, "push", "-qf", "origin", name)
 
-    def update(self, releases=True):
+    def update(self, releases=True, branch="main"):
         """Update the checkout as the app would; returns the commit it is on afterwards."""
         stamp = f"2026-01-01-{len(self.backups()):06d}"      # two updates within a second
         with mock.patch.object(updater, "CONFIG_DIR", self.config), \
                 mock.patch.object(updater.time, "strftime", lambda _fmt: stamp):
-            updater.update(self.src, releases)
+            updater.update(self.src, releases, branch=branch)
         return git(self.src, "rev-parse", "HEAD")
+
+    def preview(self, msg, base="main", force=False):
+        """A commit on the desktop-audio branch on 'GitHub', made from base."""
+        git(self.up, "checkout", "-q", "-B", "desktop-audio", base)
+        (self.up / "p").write_text(msg)
+        git(self.up, "add", "-A")
+        git(self.up, "commit", "-qm", msg)
+        git(self.up, "push", "-q", *(["-f"] if force else []), "origin", "desktop-audio")
+        git(self.up, "checkout", "-q", "main")
+        return git(self.up, "rev-parse", "desktop-audio")
+
+    def test_a_preview_branch_and_back(self):
+        preview = self.preview("desktop audio")
+        self.assertEqual(updater.branch_of(self.src), "main")
+        # releases are only on main: a preview follows its branch
+        self.commit(self.up, "second", tag="v0.4.0")
+        self.assertEqual(updater.check(self.src, self.installed, releases=False,
+                                       branch="desktop-audio"), (None, ["desktop audio"]))
+        self.assertEqual(self.update(releases=False, branch="desktop-audio"), preview)
+        self.assertEqual(updater.branch_of(self.src), "desktop-audio")
+        self.assertEqual(git(self.src, "rev-parse", "--abbrev-ref", "@{upstream}"),
+                         "origin/desktop-audio")
+        self.assertEqual(self.installer_runs(), [preview])
+        self.assertEqual(len(self.backups()), 1)
+        # its next change is a fast-forward
+        newer = self.preview("recording controls", base="desktop-audio")
+        self.assertEqual(updater.check(self.src, preview, releases=False,
+                                       branch="desktop-audio"), (None, ["recording controls"]))
+        self.assertEqual(self.update(releases=False, branch="desktop-audio"), newer)
+        # back to the newest release on main, though main has nothing the preview lacks
+        self.assertEqual(updater.check(self.src, newer), ("0.4.0", ["second"]))
+        release = self.update()
+        self.assertEqual(release, git(self.up, "rev-parse", "v0.4.0^{commit}"))
+        self.assertEqual(updater.branch_of(self.src), "main")
+        self.assertEqual(self.installer_runs(), [preview, newer, release])
+
+    def test_a_rebased_preview_is_followed(self):
+        self.preview("desktop audio")
+        updater.check(self.src, self.installed, releases=False, branch="desktop-audio")
+        self.update(releases=False, branch="desktop-audio")
+        self.commit(self.up, "second")
+        rebased = self.preview("desktop audio, rebased", base="main", force=True)
+        on = git(self.src, "rev-parse", "HEAD")
+        self.assertEqual(updater.check(self.src, on, releases=False, branch="desktop-audio"),
+                         (None, ["desktop audio, rebased", "second"]))
+        self.assertEqual(self.update(releases=False, branch="desktop-audio"), rebased)
+
+    def test_refuses_to_switch_away_from_commits_of_its_own(self):
+        self.preview("desktop audio")
+        (self.src / "mine").write_text("mine")
+        git(self.src, "add", "-A")
+        git(self.src, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm",
+            "my own change")
+        mine = git(self.src, "rev-parse", "HEAD")
+        updater.check(self.src, mine, releases=False, branch="desktop-audio")
+        with self.assertRaisesRegex(updater.UpdateError, "commits of its own"):
+            self.update(releases=False, branch="desktop-audio")
+        self.assertEqual(git(self.src, "rev-parse", "HEAD"), mine)
+        self.assertEqual(updater.branch_of(self.src), "main")
+        self.assertEqual(self.backups(), [])
+        # nor onto a local desktop-audio branch that has work of its own
+        git(self.src, "reset", "-q", "--hard", "HEAD~1")
+        git(self.src, "branch", "-q", "desktop-audio", mine)
+        with self.assertRaisesRegex(updater.UpdateError, "commits of its own"):
+            self.update(releases=False, branch="desktop-audio")
+        self.assertEqual(git(self.src, "rev-parse", "desktop-audio"), mine)
+
+    def test_channels(self):
+        self.assertEqual([c[0] for c in updater.CHANNELS],
+                         ["releases", "latest", "desktop-audio"])
+        self.assertEqual(updater.channel("latest"), ("Latest changes", "main", False))
+        self.assertEqual(updater.channel("desktop-audio"),
+                         ("Desktop Audio preview", "desktop-audio", False))
+        self.assertEqual(updater.channel("gone"), ("Releases", "main", True))
+        self.assertIsNone(updater.branch_of(self.tmp / "gone"))
+        git(self.src, "checkout", "-q", "--detach")
+        self.assertIsNone(updater.branch_of(self.src))
 
     def installer_runs(self):
         ran = self.src / "ran"
@@ -180,7 +257,7 @@ class UpdaterTest(unittest.TestCase):
         self.commit(self.up, "second", tag="v0.4.0")
         updater.check(self.src, self.installed)
         git(self.src, "checkout", "-q", "--detach")
-        with self.assertRaisesRegex(updater.UpdateError, "not on the main branch"):
+        with self.assertRaisesRegex(updater.UpdateError, "not on the main or desktop-audio"):
             self.update()
         self.assertEqual(self.installer_runs(), [])
 

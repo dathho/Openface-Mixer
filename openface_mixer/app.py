@@ -51,7 +51,7 @@ from .theme import (
     apply_theme, compact_boxes, icon_pixmap, px,
 )
 from .tray_icon import Tray
-from .widgets import Meter, Row, Strip, small_button
+from .widgets import QWIDGETSIZE_MAX, Meter, Row, Strip, small_button
 
 
 def reason(e):
@@ -845,6 +845,7 @@ class MainWindow(QMainWindow):
             scroll.setFixedWidth(min(wanted, available))
             extra = scroll.horizontalScrollBar().sizeHint().height() if wanted > available else 0
             scroll.setMinimumHeight(px(Strip.FOLDED) + extra if row.folded else 0)
+            scroll.setMaximumHeight(px(Strip.FOLDED) + extra if row.folded else QWIDGETSIZE_MAX)
 
     def refresh_control_mixer(self):
         cr = control_room.control_room(self.st)
@@ -2581,6 +2582,7 @@ class MainWindow(QMainWindow):
         for k, val in {key: db, **group_follow(self.st, key, old, db)}.items():
             if k in self.strips:
                 self.strips[k].set_fader(val)
+        self.refresh_control_mixer()
         self.push_matrix()
 
     def arc_status(self, status):
@@ -2717,6 +2719,7 @@ class MainWindow(QMainWindow):
             s.mute.setChecked(mute)
             s.mute.blockSignals(False)
             s.show_flags()
+        self.refresh_control_mixer()
 
     # ------------------------------------------------------------------ polling
     def poll_engine(self):

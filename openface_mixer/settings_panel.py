@@ -845,7 +845,8 @@ class SettingsPanel(QWidget):
         ul = QGridLayout(box)
         self._updates_box = box
         self._source = updater.install_source()
-        self._pending = None, []     # (release or None, its changes) the last check found
+        # (release or None, its changes, branch it switches to or None) the last check found
+        self._pending = None, [], None
         self.version_label = QLabel(updater.version_text(self._source))
         self.version_label.setObjectName("head")
         self.version_label.setTextInteractionFlags(Qt.TextSelectableByMouse)  # for a bug report
@@ -853,15 +854,18 @@ class SettingsPanel(QWidget):
         self.update_label = QLabel(self.UPDATE_PROMPT)
         self.update_label.setWordWrap(True)
         ul.addWidget(self.update_label, 1, 0, 1, 2)
-        at_start, latest = load_update_prefs()
+        at_start, chosen = load_update_prefs()
         channel_key = key_label("Update to")
         ul.addWidget(channel_key, 2, 0)
         self.channel = ChannelBox()
-        self.channel.addItem("Releases", "releases")
-        self.channel.addItem("Latest changes", "latest")
-        self.channel.setCurrentIndex(int(latest))
+        for key, name, _branch, _releases in updater.CHANNELS:
+            self.channel.addItem(name, key)
+        self.channel.setCurrentIndex(max(0, self.channel.findData(chosen)))
         self.channel.setToolTip("Releases are versions that have been tried. Latest changes "
-                                "brings every change as soon as it is made, for testers.")
+                                "brings every change as soon as it is made, for testers. A "
+                                "preview is work in progress on its own branch, to try out "
+                                "before it is part of Openface Mixer; choose Releases or "
+                                "Latest changes to go back.")
         self.channel.activated.connect(self._channel_chosen)
         ul.addWidget(self.channel, 2, 1)
         self.auto_check = QCheckBox("Check when the app starts")
@@ -884,12 +888,13 @@ class SettingsPanel(QWidget):
 
     def _startup_check(self):
         """Look for an update once, saying nothing unless there is one."""
-        if self.auto_check.isChecked() and self.update_btn.isEnabled() and not self._pending[1]:
+        if (self.auto_check.isChecked() and self.update_btn.isEnabled()
+                and not self._waiting()):
             self._run_update_step("quiet")
 
     def _channel_chosen(self, i):
         save_ui(update_channel=self.channel.itemData(i))
-        self._show_pending(None, [], quiet=True)
+        self._show_pending(None, [], None, quiet=True)
         self._run_update_step("check")      # what this channel has
 
     def _build_shortcuts(self, lay):
@@ -924,11 +929,26 @@ class SettingsPanel(QWidget):
         self.keys_btn.setText("Hide" if show else "Show")
         self.keys_btn.setAccessibleName(f"{self.keys_btn.text()} keyboard shortcuts")
 
+    def _waiting(self):
+        """An update the last check found: new changes, or another branch to switch to."""
+        _release, changes, switch = self._pending
+        return bool(changes or switch)
+
     def _update_clicked(self):
-        release, changes = self._pending
+        release, changes, switch = self._pending
         what = f"version {release}" if release else f"{len(changes)} update(s)"
-        if not changes:
+        if not self._waiting():
             self._run_update_step("check")
+        elif switch:
+            name = updater.channel(self.channel.currentData())[0]
+            if ask(self, "Update Openface Mixer",
+                   f"Switch to {name} (the {switch} branch) and restart? "
+                   + ("It is work in progress, so things may change or break. "
+                      if switch != updater.BRANCH else "")
+                   + "Your mixes are backed up first, and the engines restart with the new "
+                   "version. You can switch back here at any time.",
+                   "Switch and restart"):
+                self._run_update_step("update")
         elif ask(self, "Update Openface Mixer",
                  f"Install {what} and restart? Your mixes are backed up first, and the engines "
                  "restart with the new version.", "Update and restart"):
@@ -938,9 +958,14 @@ class SettingsPanel(QWidget):
         """Check ("quiet": the one at startup, which keeps a failure to itself) or update, on
         a thread; _update_finished gets the result."""
         src, installed = self._source
-        releases = self.channel.currentData() != "latest"
-        job = ((lambda: updater.update(src, releases)) if step == "update" else
-               (lambda: updater.check(src, installed, releases, step == "quiet")))
+        _name, branch, releases = updater.channel(self.channel.currentData())
+
+        def check():
+            release, changes = updater.check(src, installed, releases=releases,
+                                             quiet=step == "quiet", branch=branch)
+            return release, changes, (branch if updater.branch_of(src) != branch else None)
+        job = ((lambda: updater.update(src, releases=releases, branch=branch))
+               if step == "update" else check)
         self.update_btn.setEnabled(False)
         self.channel.setEnabled(False)
         self.update_label.setText("Updating…" if step == "update" else "Checking…")
@@ -973,11 +998,15 @@ class SettingsPanel(QWidget):
         self.version_label.setText(updater.version_text(self._source))  # a new tag may name it
         self._show_pending(*result, quiet=step == "quiet")
 
-    def _show_pending(self, release, changes, quiet):
-        """What a check found: the update's changes, or nothing (said only when asked)."""
-        self._pending = release, changes
-        if changes:
-            head = (f"Version {release} is available:" if release else
+    def _show_pending(self, release, changes, switch, quiet):
+        """What a check found: the update's changes, a switch to another branch, or nothing
+        (said only when asked)."""
+        self._pending = release, changes, switch
+        if switch and not changes:
+            self.update_label.setText(f"Switches to the {html.escape(switch)} branch.")
+        elif changes:
+            head = (f"Switches to the {html.escape(switch)} branch, with:" if switch else
+                    f"Version {release} is available:" if release else
                     f"{len(changes)} update(s) on GitHub:")
             latest = "<br>".join(f"• {html.escape(s)}" for s in changes[:5])
             more = f"<br>…and {len(changes) - 5} more" if len(changes) > 5 else ""
@@ -985,8 +1014,9 @@ class SettingsPanel(QWidget):
         else:
             self.update_label.setText(self.UPDATE_PROMPT if quiet else
                                       "Openface Mixer is up to date.")
-        self.update_btn.setText("Update and restart…" if changes else "Check for updates")
-        self.update_waiting.emit(bool(changes))
+        self.update_btn.setText("Switch and restart…" if switch else
+                                "Update and restart…" if changes else "Check for updates")
+        self.update_waiting.emit(self._waiting())
 
     # ------------------------------------------------------------------ Digiface USB
     def _build_digiface(self, lay):

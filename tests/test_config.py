@@ -381,22 +381,27 @@ class UiScaleTest(unittest.TestCase):
         self.assertEqual(config.load_window(), (None, True))
 
     def test_update_choices(self):
-        self.assertEqual(config.load_update_prefs(), (True, False))    # check, releases
+        self.assertEqual(config.load_update_prefs(), (True, "releases"))
         config.save_ui_scale(1.25)
         config.save_ui(update_check=False, update_channel="latest")
-        self.assertEqual(config.load_update_prefs(), (False, True))
+        self.assertEqual(config.load_update_prefs(), (False, "latest"))
         self.assertEqual(config.load_ui_scale(), 1.25)
+        config.save_ui(update_check=True, update_channel="desktop-audio")
+        self.assertEqual(config.load_update_prefs(), (True, "desktop-audio"))
         config.save_ui(update_check=True, update_channel="releases")
-        self.assertEqual(config.load_update_prefs(), (True, False))
+        self.assertEqual(config.load_update_prefs(), (True, "releases"))
+        # a preview that has since been taken out of the list
+        config.save_ui(update_channel="old-preview")
+        self.assertEqual(config.load_update_prefs(), (True, "releases"))
         # a damaged or hand-edited file: anything unclear is the default
         for damaged in ("{not json", "[]", "null", '{"update_check": null}',
                         '{"update_check": 0, "update_channel": 1}',
                         '{"update_check": "no", "update_channel": "Latest"}',
                         '{"update_check": [], "update_channel": ["latest"]}'):
             config.UI_FILE.write_text(damaged)
-            self.assertEqual(config.load_update_prefs(), (True, False), damaged)
+            self.assertEqual(config.load_update_prefs(), (True, "releases"), damaged)
         config.UI_FILE.write_bytes(b"\xff\xfe")
-        self.assertEqual(config.load_update_prefs(), (True, False))
+        self.assertEqual(config.load_update_prefs(), (True, "releases"))
 
     def test_meter_options(self):
         default = {"meter_rms": True, "peak_hold": 1.5, "over_samples": 1}

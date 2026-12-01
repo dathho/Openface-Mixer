@@ -110,8 +110,9 @@ checkouts that have seen it. If a release is wrong, tag a fixed patch version.
 ## Testing without hardware
 
 The unit tests need no audio device. Without the interface the engine still runs and reports
-`no-device`. The engine creates virtual playback sinks only for outputs selected in the GUI, and
-does not link them to the interface's PipeWire nodes; `make run-engine DEVICE=ff802`
+`no-device`. The engine creates one virtual playback sink for selected output pairs and links
+its monitor ports to the interface. Use `--no-autolink` to prevent hardware links or `--no-sink`
+to prevent creating the sink; `make run-engine DEVICE=ff802`
 runs the Fireface 802 engine, and `python3 -m openface_mixer --device ff802` its GUI (`ff802usb`
 for the 802 over USB, `ff800` for the Fireface 800, `raydat` for the HDSPe RayDAT).
 The GUI run from a checkout starts that checkout's built engine, even if an installed engine

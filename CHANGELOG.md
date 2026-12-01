@@ -5,6 +5,8 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- *Update to: Desktop Audio preview* follows the `desktop-audio` branch; choose *Releases* or
+  *Latest changes* to return to the main branch.
 - The engine starts with Openface Mixer. On exit it stays running whenever Desktop Audio ports
   are assigned, keeping the playback device available without active streams. The installed
   per-device service also starts at login while Desktop Audio ports are selected.

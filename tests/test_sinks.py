@@ -56,6 +56,21 @@ class ListTest(unittest.TestCase):
             if key != "digiface":       # its sink has no interface in its name
                 self.assertEqual(sinks.engine_name(dev), names[key], key)
 
+    def test_selected_pairs_use_each_devices_pcm_order_at_every_speed(self):
+        for dev in DEVICES.values():
+            pairs = sinks.playback_pairs(dev)[-sinks.MAX_DESKTOP_PAIRS:]
+            lines = sinks.file_text([], dev, pairs).splitlines()[1:]
+            self.assertEqual(len(lines), len(pairs), dev.key)
+            for ch, line in zip(pairs, lines):
+                fields = line.split()
+                self.assertEqual(fields[0], "sink-unlinked", dev.key)
+                expected = []
+                for mode in (1, 2, 4):
+                    pcm = dev.pcm_channels("play", mode)
+                    expected.extend((pcm.index(ch), pcm.index(ch + 1))
+                                    if ch in pcm and ch + 1 in pcm else (-1, -1))
+                self.assertEqual([int(v) for v in fields[2:8]], expected, (dev.key, ch))
+
     def test_node_names_follow_the_channels(self):
         self.assertEqual(sinks.node_name(self.dig, sink(0, "Anything")),
                          "openface_mixer_playback")

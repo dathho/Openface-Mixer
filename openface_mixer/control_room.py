@@ -171,7 +171,7 @@ def apply(st, gains, out_gains, talkback=True, cue=None):
     # Speaker B, as in TotalMix: the Main Out mix plays on either Main Out or the Speaker B
     # pair, and the other one is silent.
     active = main
-    if has_speaker_b(st):
+    if has_main and has_speaker_b(st):
         b = cr["main_b"]
         on = cr["speaker_b"]
         for o, ob in ((ml, 2 * b), (mr, 2 * b + 1)):

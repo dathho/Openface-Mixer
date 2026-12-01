@@ -637,12 +637,13 @@ class Strip(QFrame):
 
         btns = QHBoxLayout()
         btns.setSpacing(px(2))
+        lay.addLayout(btns)
         btns.addStretch()
         w = 17 if show_solo else 26   # three buttons have to fit the strip width
         self.solo = small_button("S", SOLO.name(), "#0b0f1c", width=w,
                                  tip="Solo in the current submix (solo-in-place)")
-        self.solo.setVisible(show_solo)
         btns.addWidget(self.solo)
+        self.solo.setVisible(show_solo)
         self.mute = small_button("M", MUTE.name(), tip="Mute", width=w)
         self._mute_style = self.mute.styleSheet()
         self._group_muted = 0
@@ -650,14 +651,13 @@ class Strip(QFrame):
         # an output's Cue: its submix plays on Main Out (TotalMix's Cue)
         self.cue = small_button("Cue", WARN.name(), "#0b0f1c", width=w,
                                 tip="Hear this output's submix on Main Out")
-        self.cue.setVisible(show_cue)
         btns.addWidget(self.cue)
+        self.cue.setVisible(show_cue)
         self.stereo = small_button("ST", "#ffffff", "#0b0f1c", tip="Stereo-link this channel pair",
                                    width=w)
-        self.stereo.setVisible(show_stereo)
         btns.addWidget(self.stereo)
+        self.stereo.setVisible(show_stereo)
         btns.addStretch()
-        lay.addLayout(btns)
 
         # TotalMix FX: EQ and D open the strip's effect panels and light while an effect is on
         self.eq_btn = fx_button("EQ", "Low Cut and EQ")

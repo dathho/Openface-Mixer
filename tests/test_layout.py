@@ -353,14 +353,15 @@ class LightsTest(WindowCase):
         self.assertNotIn(theme.WARN.name(), text)
 
     def test_digiface_profile_lights(self):
-        from openface_mixer import theme
+        from openface_mixer import config, theme
         from openface_mixer.devices import DEVICES
         from openface_mixer.hardware import Hardware
         from openface_mixer.model import default_state
         from openface_mixer.settings_panel import SettingsPanel
         dev = DEVICES["digiface"]
         with mock.patch("openface_mixer.updater.install_source", return_value=None):
-            panel = SettingsPanel(Hardware(dev.alsa_card), dev, default_state())
+            panel = SettingsPanel(Hardware(dev.alsa_card), dev,
+                                  config.ready_state(default_state(), dev))
         self.addCleanup(panel.deleteLater)
         panel.update_profile(None, None, False)
         self.assertEqual(dot(panel.profile.text()), theme.MUTED)

@@ -200,7 +200,8 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 
 > **How mixing works:** Openface Mixer drives the interface's own DSP mixer (over USB on the
 > Digiface, over FireWire or USB MIDI on the Firefaces, through `snd-hdspm` or `snd-hdspe` on the HDSPe cards), like TotalMix, so input monitoring has no added latency and the mix keeps running in the
-> interface even with the computer idle. There is no software mixing. See
+> interface even with the computer idle. Desktop Audio's optional recording gains are applied
+> in software. See
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/HARDWARE.md](docs/HARDWARE.md).
 
 ### Matrix view
@@ -275,11 +276,16 @@ to look only when you press **Check for updates**.
   copy that is already past the newest release stays as it is until the next one. Until the
   first release is tagged, this follows `main`.
 - **Latest changes**: every change as soon as it is merged into `main`. For testers.
+- **Desktop Audio preview**: the `desktop-audio` branch, where the new Desktop Audio routing
+  and recording controls are being worked on before they come to `main`. Work in progress:
+  things may change or break.
 
 **Update and restart** backs up `~/.config/openface-mixer` (the newest three backups are
-kept), fast-forwards the checkout you installed from, reinstalls and restarts. Keep that
-checkout where it is and on `main`; if it has local changes or commits of its own, update by
-hand with `git pull && make install`.
+kept), fast-forwards the checkout you installed from, reinstalls and restarts. Choosing a
+preview, or going back from one to Releases or Latest changes, shows **Switch and restart**,
+which switches that checkout to the other branch the same way. Keep the checkout where it is
+and on `main` or the preview's branch; if it has local changes or commits of its own, update
+by hand with `git pull && make install`.
 
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md), with a list of fixes that
 still need a tester with the hardware.
@@ -339,7 +345,7 @@ runs at.
 | Copy or clear a channel's sends | Right-click an input or playback strip → *Copy sends*, *Paste sends from …* or *Clear sends…* |
 | Trim | **Trim** at the end of the Hardware Inputs title: a fader moves all of its channel's sends by the same amount, in every submix. Sends that are off stay off |
 | Cue | **Cue** on an output strip: hear that output's mix on Main Out. Press it again, or another output's, to end it |
-| PipeWire ports | One virtual playback device with selected output-pair ports; no RME links |
+| Desktop audio | Select hardware inputs and output pairs under **Settings → Desktop Audio** |
 | Rename a channel | Double-click its name, or right-click the strip → *Rename…* (empty = standard name). Settings → Display → *Custom channel names* toggles custom / standard names |
 | Fold a row | Click the row's title (or Tab to it and press Space or Enter). Click again to unfold. In a folded row of inputs or playback channels, a click on a name unfolds it too |
 | Hide channels | Right-click a strip → *Hide channel*, or Settings → Display → *Show*: untick a channel group. Right-click empty mixer space to bring hidden ones back |
@@ -654,7 +660,7 @@ engine keys are `ufx`, `ufx2`, `ufx3`, and `ufxplus`. The UFX+ does not support 
 UFX and UFX II have 30 hardware inputs and outputs at single speed, with 22 USB playback
 channels. UFX III has 94 channels in each direction at single speed, 54 at double speed, and 34
 at quad speed. UFX+ has 94 hardware inputs and outputs at single speed, including MADI, but its
-desktop sinks and sources are limited to the first 12 USB channels because the selected USB
+Desktop Audio is limited to the first 12 USB channels because the selected USB
 alternate setting cannot yet be detected. Playback strips 13–24 require the 24-channel setting.
 
 The original UFX provides 802-style effects controls. UFX II, III and + channel effects and

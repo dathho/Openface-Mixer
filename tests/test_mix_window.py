@@ -49,7 +49,7 @@ class MixWindowTest(unittest.TestCase):
             mock.patch.multiple(
                 engine.Engine, status=lambda self: None, outdated=lambda self: False,
                 attach=lambda self: False, start=lambda self: (True, ""),
-                stop=lambda self: None),
+                stop=lambda self: None, exit_when_idle=lambda self, enabled: None),
             mock.patch.multiple(
                 app.MainWindow, poll_hw=lambda self: None, poll_profile=lambda self: None,
                 poll_pw_clock=lambda self: None, ensure_engine=lambda self: None),

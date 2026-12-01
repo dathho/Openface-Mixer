@@ -158,6 +158,8 @@ def default_state(selected=N_PAIRS - 1):
         "trim": False,                    # Trim Gains: a fader moves all of its channel's sends
         "strip_submix": {},               # source strip key -> individually selected output pair
         "send_levels": {},                # source channel key -> last audible level by pair
+        "desktop_playback": [],           # selected desktop playback pairs
+        "desktop_capture": [],            # selected desktop recording devices
         "desktop_capture_levels": {},     # capture-device slot -> recording level in dB
         "fx_last": {},                    # last enabled FX level by strip
         "fx_presets": [None] * 10,

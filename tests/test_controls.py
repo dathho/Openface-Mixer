@@ -530,6 +530,15 @@ class EffectsTest(WindowCase):
             panel.close()
             self.settle()
 
+    def test_strip_panels_open_wide_enough_to_need_no_scrolling(self):
+        for which in ("dyn", "eq"):
+            with self.subTest(which=which):
+                panel = self.panel(which, self.w.row_in.strips[0])
+                self.assertEqual(panel.scroll.horizontalScrollBar().maximum(), 0)
+                self.assertEqual(panel.scroll.verticalScrollBar().maximum(), 0)
+                self.assertTrue(panel.rect().contains(
+                    panel.presets_btn.mapTo(panel, panel.presets_btn.rect().bottomRight())))
+
     def test_eq_band_colors_and_frequency_markers(self):
         from openface_mixer import fx
         from openface_mixer.fx_panels import CurveView, EQ_BAND_COLORS

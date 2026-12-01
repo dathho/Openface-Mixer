@@ -1440,13 +1440,17 @@ class MainWindow(QMainWindow):
             anchor = anchor or strip
             screen = anchor.screen().availableGeometry()
             if which != "room":
-                hint = panel.content.sizeHint()
-                panel.resize(min(screen.width(), hint.width() + px(40)),
-                             min(screen.height(), hint.height() + px(40)))
                 panel.show()
-                hint = panel.content.sizeHint()
-                panel.resize(min(screen.width(), hint.width() + px(40)),
-                             min(screen.height(), hint.height() + px(40)))
+                # the Dynamics curve's width follows the panel's height, so the content's
+                # size settles over a few passes
+                for _ in range(4):
+                    hint = panel.content.sizeHint().expandedTo(panel.content.minimumSizeHint())
+                    chrome = panel.size() - panel.scroll.viewport().size()
+                    size = QSize(min(screen.width(), hint.width() + chrome.width() + px(8)),
+                                 min(screen.height(), hint.height() + chrome.height() + px(8)))
+                    if size == panel.size():
+                        break
+                    panel.resize(size)
             else:
                 panel.adjustSize()
             pos = anchor.mapToGlobal(anchor.rect().topRight())

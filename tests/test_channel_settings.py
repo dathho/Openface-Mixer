@@ -591,8 +591,9 @@ class UFXEffectsMixin:
         from openface_mixer.theme import px
         from openface_mixer.widgets import LevelEdit
 
-        for key in ("in:0", "play:0", "out:0"):
-            strip = self.w.strips[key]
+        output = next(s for s in self.w.row_out.strips if not s.isHidden())
+        for strip in (self.w.strips["in:0"], self.w.strips["play:0"], output):
+            key = strip.key
             self.assertGreaterEqual(strip.width(), round((px(62) + px(36)) * 0.79))
             self.assertLessEqual(strip.width(), round((px(62) + px(36)) * 0.81))
             for widget in (strip.title, strip.fader, strip.meter, strip.fx_fader,

@@ -425,6 +425,7 @@ class MixWindowTest(unittest.TestCase):
 
     def test_hiding_a_strip_clears_its_solo(self):
         w = self.window()
+        w.settings._desktop_audio_none()
         pushed = []
         w.engine.write_matrix = lambda gains, out: pushed.append(list(gains))
         self.solo(w, "in:2")

@@ -257,6 +257,9 @@ def drive(home):
         def outdated(self):
             return False
 
+        def exit_when_idle(self, enabled):
+            pass
+
         def status(self):
             return {"processing": True, "rate": self.rate, "sink_linked": True, "hw": self.hw,
                     "hw_nodes": 12, "hw_levels": True, "dev_status": 0, "dev_status2": 0}

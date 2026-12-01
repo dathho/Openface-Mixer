@@ -74,6 +74,29 @@ class LayoutTest(WindowCase):
     def view(self):
         return {k: self.w.st[k] for k in m.LAYOUT_KEYS}
 
+    def test_control_room_visibility_is_saved_without_changing_audio(self):
+        box = self.w.settings.show_boxes[m.CONTROL_ROOM_VIEW]
+        self.assertEqual(box.text(), "Cntrl Rm")
+        self.addCleanup(box.setChecked, True)
+        old_slot = self.w.st["layouts"][3]
+        self.addCleanup(self.w.st["layouts"].__setitem__, 3, old_slot)
+        before = m.extract_mix(self.w.st)
+        outputs = list(self.w.row_out.strips)
+        with mock.patch.object(self.w.engine, "write_matrix") as write:
+            box.setChecked(False)
+            self.assertTrue(self.w.control_mixer.isHidden())
+            self.assertTrue(self.w.control_heading.isHidden())
+            self.assertEqual(self.w.row_out.strips, outputs)
+            self.assertEqual(m.extract_mix(self.w.st), before)
+            write.assert_not_called()
+        self.store(3, "No Control Room")
+        self.assertIn(m.CONTROL_ROOM_VIEW, self.w.st["layouts"][3]["hidden"])
+        box.setChecked(True)
+        self.w.settings.layout_btns[3].click()
+        self.assertFalse(box.isChecked())
+        self.assertTrue(self.w.control_mixer.isHidden())
+        self.assertEqual(m.extract_mix(self.w.st), before)
+
     def test_store_and_recall(self):
         w, panel = self.w, self.w.settings
         dev = w.dev

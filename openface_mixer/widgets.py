@@ -962,7 +962,11 @@ class Row(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setFrameShape(QFrame.NoFrame)
-        lay.addWidget(self.scroll, 1)
+        self.content_row = QHBoxLayout()
+        self.content_row.setContentsMargins(0, 0, 0, 0)
+        self.content_row.setSpacing(px(4))
+        self.content_row.addWidget(self.scroll, 1)
+        lay.addLayout(self.content_row, 1)
         self.strips = []
         self.docks = {}             # docked panel -> key of the strip it is right of, or None
         self._stretch()

@@ -11,8 +11,8 @@ from PySide6.QtGui import (
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QColorDialog, QComboBox, QFileDialog, QFrame, QHBoxLayout,
-    QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget, QVBoxLayout,
-    QWidget,
+    QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from . import APP_ID, APP_NAME
@@ -30,12 +30,13 @@ from .engine import Engine
 from .hardware import Hardware, pw_digiface_card
 from .matrix_view import MatrixView
 from .model import (
-    N_GROUPS, N_IN, N_SLOTS, N_SRC, NEG_INF, any_solo, apply_layout, apply_mix, clear_sends,
-    clear_sends_outside, compute_matrix, compute_out_gains, copy_mix, copy_sends, default_state,
-    display_name, extract_layout, extract_mix, get_strip_db, group_follow, group_members,
-    mute_group, parse_key, paste_mix, paste_sends, remove_mirror, set_mirror, set_mute_group,
-    set_stereo, set_strip_color, set_strip_db, set_strip_hidden, set_strip_icon, speed_mode,
-    strip_channels, strip_color, strip_hidden, strip_icon, strip_key, submix_of, trim_sends,
+    CONTROL_ROOM_VIEW, N_GROUPS, N_IN, N_SLOTS, N_SRC, NEG_INF, any_solo, apply_layout,
+    apply_mix, clear_sends, clear_sends_outside, compute_matrix, compute_out_gains, copy_mix,
+    copy_sends, default_state, display_name, extract_layout, extract_mix, get_strip_db,
+    group_follow, group_members, mute_group, parse_key, paste_mix, paste_sends, remove_mirror,
+    set_mirror, set_mute_group, set_stereo, set_strip_color, set_strip_db, set_strip_hidden,
+    set_strip_icon, speed_mode, strip_channels, strip_color, strip_hidden, strip_icon, strip_key,
+    submix_of, trim_sends,
 )
 from .presets import PresetBank, export_mix, export_workspace, import_mix, import_workspace
 from .remote_link import LEVEL_MS, RemoteLink, RemotePanel, remote_settings
@@ -146,6 +147,7 @@ class MainWindow(QMainWindow):
         self.settings.notice.connect(self.notify)
         self.settings.card_chosen.connect(self.restart_engine)
         self.settings.shown_changed.connect(self.channels_shown)
+        self.settings.control_mixer_shown_changed.connect(self.control_mixer_shown)
         self.settings.names_changed.connect(self.set_custom_names)
         self.settings.meters_changed.connect(self.apply_meter_prefs)
         self.settings.layout_stored.connect(self.store_layout)
@@ -164,6 +166,7 @@ class MainWindow(QMainWindow):
         self.control.arc_keys_changed.connect(self.set_arc_keys)
         self.control.recall.connect(self.recall_main)
         self.settings.add_control_room(self.control)
+        self._build_control_mixer()
         self.remote_panel = RemotePanel(self.st, dev)
         self.settings.add_before_updates(self.remote_panel)
         self.remote = RemoteLink(self.remote_snapshot, self)
@@ -716,6 +719,116 @@ class MainWindow(QMainWindow):
         self.refresh_cue()
         if self.cue != cue:
             self.push_matrix()
+        self.refresh_control_mixer()
+
+    def _build_control_mixer(self):
+        self.control_mixer = QWidget()
+        self.control_mixer.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.control_mixer_layout = QHBoxLayout(self.control_mixer)
+        self.control_mixer_layout.setContentsMargins(0, 0, 0, 0)
+        self.control_mixer_layout.setSpacing(px(2))
+        self.row_out.content_row.addWidget(self.control_mixer)
+        self.control_heading = self._caption("CONTROL ROOM")
+        self.row_out.head_row.addWidget(self.control_heading, 0, Qt.AlignRight)
+        self.control_strips = []
+        self._control_assignments = None
+        self.row_out.fold_changed.connect(self._fold_control_mixer)
+
+    def _fold_control_mixer(self):
+        for strip in self.control_strips:
+            strip.set_folded(self.row_out.folded)
+
+    def refresh_control_mixer(self):
+        cr = control_room.control_room(self.st)
+        available = tuple(self.out_pairs(all_pairs=True))
+        assignments = (cr["main"], cr["main_b"], tuple(cr["phones"]), cr["speaker_b"], available)
+        if assignments != self._control_assignments:
+            self._control_assignments = assignments
+            for strip in self.control_strips:
+                self.control_mixer_layout.removeWidget(strip)
+                strip.deleteLater()
+            self.control_strips = []
+            destinations = []
+            if cr["main"] != control_room.NO_PAIR:
+                destinations.append(("Main Out", cr["main"]))
+            if cr["main_b"] != control_room.NO_PAIR and cr["main_b"] != cr["main"]:
+                destinations.append(("Speaker B", cr["main_b"]))
+            destinations.extend(
+                (f"Phones {i + 1}" if len(cr["phones"]) > 1 else "Phones", pair)
+                for i, pair in enumerate(cr["phones"]))
+            for name, pair in destinations:
+                target = (cr["main"] if name == "Speaker B" and control_room.has_speaker_b(self.st)
+                          else pair)
+                strip = Strip(
+                    strip_key("out", target), name, [2 * pair, 2 * pair + 1], "out",
+                    show_pan=False, show_cue=True,
+                    show_settings=any(self.dev.channel_has_settings("out", ch)
+                                      for ch in (2 * pair, 2 * pair + 1)))
+                strip.pair = target
+                strip.output_pair = pair
+                strip.setEnabled(pair in available)
+                if name == "Speaker B" and control_room.has_speaker_b(self.st):
+                    strip.setToolTip("Speaker B uses Main Out's fader and mute")
+                if pair in available:
+                    standard = self.standard_label("out", 2 * pair, True)
+                    strip.title.setToolTip(f"{name}: {standard}")
+                strip.clicked.connect(lambda p=pair: self.select_out(p, by_pair=True))
+                strip.fader.changed.connect(
+                    lambda db, control_strip=strip: self._control_fader(control_strip, db))
+                strip.mute.toggled.connect(
+                    lambda on, control_strip=strip: self._control_mute(control_strip, on))
+                strip.cue.toggled.connect(lambda on, p=pair: self.set_cue(p, on))
+                strip.settings_requested.connect(
+                    lambda pos, control_strip=strip: self.channel_settings(control_strip, pos))
+                strip.set_folded(self.row_out.folded)
+                self.control_mixer_layout.addWidget(strip)
+                self.control_strips.append(strip)
+            self.refresh_settings_buttons()
+            self.show_limited()
+
+        assigned = {p for p in (cr["main"], cr["main_b"], *cr["phones"])
+                    if p != control_room.NO_PAIR}
+        visibility_changed = False
+        for strip in self.row_out.strips:
+            visible = strip.pair not in assigned
+            if strip.isHidden() == visible:
+                strip.setVisible(visible)
+                visibility_changed = True
+        if visibility_changed:
+            self.row_out.scroll.widget().layout().activate()
+            self.row_out._fit()
+
+        shown = CONTROL_ROOM_VIEW not in self.st["hidden"] and bool(self.control_strips)
+        self.control_heading.setVisible(shown)
+        self.control_mixer.setVisible(shown)
+        for strip in self.control_strips:
+            strip.set_selected(strip.output_pair == self.st["selected"])
+            strip.set_fader(get_strip_db(self.st, strip.key))
+            strip.set_group(self.st["groups"].get(strip.key))
+            strip.mute.blockSignals(True)
+            strip.mute.setChecked(self.st["out"][strip.pair]["mute"])
+            strip.mute.blockSignals(False)
+            strip.cue.blockSignals(True)
+            strip.cue.setChecked(strip.output_pair == self.cue)
+            strip.cue.setEnabled(cr["main"] != control_room.NO_PAIR
+                                 and strip.output_pair != cr["main"])
+            strip.cue.blockSignals(False)
+            strip.show_flags()
+
+    def _control_fader(self, strip, db):
+        self.on_fader(strip, db)
+        original = self.strips.get(strip.key)
+        if original is not None:
+            original.set_fader(get_strip_db(self.st, strip.key))
+
+    def _control_mute(self, strip, on):
+        self.set_out_mute(strip.pair, on)
+        original = self.strips.get(strip.key)
+        if original is not None:
+            original.mute.blockSignals(True)
+            original.mute.setChecked(on)
+            original.mute.blockSignals(False)
+            original.show_flags()
 
     def refresh_sends(self, kind):
         """Show the sends into the selected output pair on the source faders."""
@@ -734,6 +847,8 @@ class MainWindow(QMainWindow):
         self.st["selected"] = pair
         for s in self.row_out.strips:
             s.set_selected(s.pair == pair)
+        for s in self.control_strips:
+            s.set_selected(s.output_pair == pair)
         i = self.submix.findData(pair)
         if i >= 0:
             self.submix.setCurrentIndex(i)
@@ -840,6 +955,9 @@ class MainWindow(QMainWindow):
                                 [which for which in ("eq", "dyn")
                                  if (which, s.key) in self.fx_panels])
             s.set_settings_active(on)
+        for s in self.control_strips:
+            s.set_settings_active(any(
+                self.dev.channel_settings_active(self.st, s.kind, c) for c in s.channels))
 
     # ------------------------------------------------------------------ TotalMix FX effects
     def open_fx_panel(self, strip, which):
@@ -986,23 +1104,26 @@ class MainWindow(QMainWindow):
             self.push_matrix()
         elif name == "mute-main":
             main = control_room.control_room(self.st)["main"]
-            self.set_out_mute(main, not self.st["out"][main]["mute"])
-            self.sync_strips()
+            if main != control_room.NO_PAIR:
+                self.set_out_mute(main, not self.st["out"][main]["mute"])
+                self.sync_strips()
         elif name == "recall" and self.presets.slots[slot]:
             self.recall_slot(slot)
 
     def tray_view(self):
         """(menu, icon state, tooltip) for the tray icon (tray.py)."""
         cr = control_room.control_room(self.st)
-        muted = self.st["out"][cr["main"]]["mute"]
+        main_available = cr["main"] != control_room.NO_PAIR
+        muted = main_available and self.st["out"][cr["main"]]["mute"]
+        dim = main_available and cr["dim"]
         status = self.engine_status
         if status is None and self._engine_due:
             status = {"hw": "starting", "processing": True, "rate": 0}     # being started
-        return (tray.menu(self.window_shown(), cr["dim"], muted,
+        return (tray.menu(self.window_shown(), dim, muted,
                           [self.presets.name(i) for i in range(N_SLOTS)],
                           self.st.get("active_slot")),
-                tray.icon_state(status, cr["dim"], muted),
-                tray.tooltip(self.dev.name, status, self.hw_text or "Connecting…", cr["dim"],
+                tray.icon_state(status, dim, muted),
+                tray.tooltip(self.dev.name, status, self.hw_text or "Connecting…", dim,
                              muted))
 
     def refresh_tray(self):
@@ -1086,6 +1207,10 @@ class MainWindow(QMainWindow):
 
     def channels_shown(self):
         self.rebuild_all()
+        self.schedule_save()
+
+    def control_mixer_shown(self):
+        self.refresh_control_mixer()
         self.schedule_save()
 
     # ------------------------------------------------------------------ fader groups
@@ -1332,12 +1457,14 @@ class MainWindow(QMainWindow):
     def refresh_cue(self):
         """Cue ends when its output becomes Main Out or goes out of sight."""
         main = control_room.control_room(self.st)["main"]
-        if self.cue == main or self.cue not in self.out_pairs():
+        if (main == control_room.NO_PAIR or self.cue == main
+                or self.cue not in self.out_pairs()):
             self.cue = None
-        for s in self.row_out.strips:
+        for s in [*self.row_out.strips, *self.control_strips]:
+            pair = s.output_pair if hasattr(s, "output_pair") else s.pair
             s.cue.blockSignals(True)
-            s.cue.setChecked(s.pair == self.cue)
-            s.cue.setEnabled(s.pair != main)
+            s.cue.setChecked(pair == self.cue)
+            s.cue.setEnabled(main != control_room.NO_PAIR and pair != main)
             s.cue.blockSignals(False)
             s.show_flags()                  # a folded strip's edge
 
@@ -1619,6 +1746,7 @@ class MainWindow(QMainWindow):
             self.show_limited()
         self.matrix.update()
         self.control.refresh()
+        self.refresh_control_mixer()
         self.refresh_groups()
         self.update_arc_leds()
         self.refresh_tray()
@@ -1631,7 +1759,7 @@ class MainWindow(QMainWindow):
             return
         outs = {o for o, _src in self._limited}
         sel = self.st["selected"]
-        for s in self.strips.values():
+        for s in [*self.strips.values(), *self.control_strips]:
             if s.kind == "out":
                 on = not outs.isdisjoint(s.channels)
                 s.set_limited("Some sends to this output are held at +6 dB, the most the card "
@@ -1679,7 +1807,10 @@ class MainWindow(QMainWindow):
 
     def arc_encoder(self, clicks):
         """The encoder turns the Main Out (or Phones) master."""
-        key = strip_key("out", control_room.encoder_pair(self.st))
+        pair = control_room.encoder_pair(self.st)
+        if pair == control_room.NO_PAIR:
+            return
+        key = strip_key("out", pair)
         old = get_strip_db(self.st, key)
         _pair, db = control_room.step_volume(self.st, clicks)
         self.out_moved(key, old, db)
@@ -1687,6 +1818,8 @@ class MainWindow(QMainWindow):
     def recall_main(self):
         """TotalMix's Recall: Main Out goes to the stored listening level."""
         cr = control_room.control_room(self.st)
+        if cr["main"] == control_room.NO_PAIR:
+            return
         key = strip_key("out", cr["main"])
         old = get_strip_db(self.st, key)
         set_strip_db(self.st, key, cr["recall_db"])
@@ -1698,6 +1831,7 @@ class MainWindow(QMainWindow):
         for k, val in {key: db, **group_follow(self.st, key, old, db)}.items():
             if k in self.strips:
                 self.strips[k].set_fader(val)
+        self.refresh_control_mixer()
         self.push_matrix()
 
     def arc_status(self, status):
@@ -1815,6 +1949,7 @@ class MainWindow(QMainWindow):
             s.mute.setChecked(mute)
             s.mute.blockSignals(False)
             s.show_flags()
+        self.refresh_control_mixer()
 
     # ------------------------------------------------------------------ polling
     def poll_engine(self):
@@ -1910,6 +2045,13 @@ class MainWindow(QMainWindow):
                 s.meter.push([peaks[c] for c in chans], dt,
                              [rms[c] for c in chans] if with_rms else None,
                              [overs[c] for c in chans] if self.dev.meter_overs else None)
+        for strip in self.control_strips:
+            if all(c < len(out) for c in strip.channels):
+                strip.meter.push([out[c] for c in strip.channels], dt,
+                                 [rms_out[c] for c in strip.channels]
+                                 if "out" in self.dev.meter_rms else None,
+                                 [over_out[c] for c in strip.channels]
+                                 if self.dev.meter_overs else None)
         self.remote.add_peaks("in", self.channels("in"), src)
         self.remote.add_peaks("play", self.channels("play"), src[N_IN:])
         self.remote.add_peaks("out", self.channels("out"), out)

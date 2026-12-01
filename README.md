@@ -313,6 +313,14 @@ surprise: it prints why and exits with status 1.
 
 ### Control room and ARC USB
 
+At the right of **Hardware Outputs**, Control Room faders and meters mirror assigned Main Out,
+Speaker B and Phones outputs. Assigned outputs are hidden from the ordinary output strips while
+remaining available in the matrix and submix selector. Speaker B shares Main Out's fader and mute.
+Choose **None** to unassign Main Out, Speaker B or Phones; Phones can also have several pairs.
+Without Main Out, its monitoring switches and Recall are inactive, but Phones and Talkback still
+work. **Display → Show → Cntrl Rm** hides the section without changing its audio; the choice is
+included in saved layouts.
+
 The **Control Room** box in the settings panel has TotalMix's monitoring switches. They act on
 the output pair set as **Main Out** and are not part of presets:
 

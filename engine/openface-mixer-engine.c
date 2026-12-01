@@ -11,25 +11,23 @@
  * over USB in Class Compliant mode (fireface_usb.c), or an HDSPe RayDAT, AIO, AIO Pro or AES PCIe
  * card through its kernel driver (hdspe.c).
  *
- * The engine also makes the desktop's sinks and sources on the interface's channels (sinks.conf,
- * written by the GUI; without one the "Openface Mixer Playback" sink on playback 1/2) and links
- * them to the interface's PipeWire nodes, re-linking on hotplug or profile changes. The hardware
- * mixer does not need PipeWire: without it the engine runs all the same and connects once it
- * is there, and after PipeWire restarts it connects again in place, so the interface is not
- * sent the mix again. It runs headless (systemd user service), one engine per device (a lock
- * on the shared memory file), and the interface keeps mixing with the last mix when it exits.
- * It exits with 3 when another engine has the device.
+ * The engine creates one virtual PipeWire playback sink with ports for selected output pairs,
+ * linked to the corresponding interface playback channels. It runs one process per device (a lock on the shared
+ * memory file), and the interface keeps mixing with the last mix when it exits. It exits with 3
+ * when another engine has the device.
  *
  * Options:
  *   --device KEY    digiface (default), ff802, ufxfw, ff802usb, ucx2, ufx, ufx2, ufx3, ufxplus, ff800,
  *                   ff400, raydat, aio, aiopro or aes
- *   --no-sink       don't create the desktop sinks and sources
- *   --no-autolink   don't link them to the interface (useful for testing with pw-link)
+ *   --no-sink       do not create PipeWire nodes
+ *   --no-autolink   legacy test option; do not link PipeWire nodes
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +38,7 @@
 #include <unistd.h>
 
 #include <pipewire/pipewire.h>
+#include <pipewire/filter.h>
 #include <pipewire/impl.h>
 #include <spa/utils/dict.h>
 
@@ -53,9 +52,12 @@
 #define N_SRC   OFM_N_SRC
 #define N_OUT   OFM_N_OUT
 
-#define SINK_NAME       "openface_mixer_playback"  /* other devices than the Digiface: _<key> added */
 #define NODES_FILE      "sinks.conf"   /* the desktop sinks and sources, see nodes_parse() */
-#define MAX_NODES       32
+#define MAX_NODES       64
+#define MAX_SINK_PAIRS  32
+#define MAX_SINK_CHANNELS (MAX_SINK_PAIRS * 2)
+#define MAX_CHANNEL_NAME 128
+#define MAX_ROUTING_CHANNELS (MAX_SINK_CHANNELS * 2)
 
 #define HW_TICK_MS       20  /* how often GUI changes are sent to the hardware mixer */
 #define HW_STATUS_TICKS  25  /* read device status every 500 ms */
@@ -63,6 +65,8 @@
 #define HW_LOG_EVERY     60  /* a device that keeps failing is logged once in this many rounds */
 #define HW_STABLE_TICKS  500 /* and counts as working again once it has stayed open for 10 s */
 #define HW_WATCH_TICKS   25  /* the meters count as watched for 500 ms after a GUI last read them */
+#define PW_SETTLE_TICKS   3  /* batch registry changes over 60 ms */
+#define PW_SETTLE_LIMIT  10  /* reconcile within 200 ms even during continuous graph changes */
 
 #define LOCK_TRIES       20  /* an engine on its way out gets a second to let go of the device */
 #define EXIT_RUNNING     3   /* another engine has the device; the service units tell systemd
@@ -81,14 +85,18 @@ struct obj {
 };
 
 /* A desktop sink or source: a loopback with one end the desktop sees (node.name, an Audio/Sink
- * or Audio/Source) and one the engine links to the interface's own PipeWire node, on these of
- * its PCM channels (playback_AUXn for a sink, capture_AUXn for a source). */
+ * or Audio/Source). link=false leaves it virtual and does not connect it to hardware ports. */
 struct pw_node_cfg {
 	bool source;
+	bool link;              /* false: make a sink's ports, but don't route them to the interface */
+	bool aggregate;         /* all selected desktop output pairs share one Audio/Sink node */
 	char name[64];
 	char desc[96];          /* node.description: what the desktop's sound settings show */
 	int8_t chan[3][2];      /* left and right PCM channel at 1x, 2x and 4x speed; -1: none
 	                         * (right of a mono source; both where the interface lacks it) */
+	unsigned int n_channels;
+	char channel_names[MAX_SINK_CHANNELS][MAX_CHANNEL_NAME];
+	int8_t desktop_chan[3][MAX_SINK_CHANNELS];
 };
 
 struct pw_node {
@@ -108,6 +116,35 @@ struct link_req {
 
 struct data;
 
+struct routing_channel {
+	char input[160], output[160];
+	char source_name[64];
+	int8_t pcm[3];
+	int gain_slot;
+	bool capture;
+};
+
+struct routing_plan {
+	unsigned int count;
+	struct routing_channel channels[MAX_ROUTING_CHANNELS];
+};
+
+struct routing {
+	struct pw_filter *filter;
+	struct spa_hook listener;
+	struct routing_plan plan;
+	void *inputs[MAX_ROUTING_CHANNELS];
+	void *outputs[MAX_ROUTING_CHANNELS];
+	struct ofm_shm *shm;
+	bool error;
+};
+
+struct capture_level {
+	char name[64];
+	unsigned int slot;
+	float gain;
+};
+
 /* What the engine asks of PipeWire: connect and disconnect, make and remove a sink or source.
  * tests/test_engine_loop.c puts stand-ins here. */
 struct pw_ops {
@@ -115,6 +152,8 @@ struct pw_ops {
 	void (*down)(struct data *d);
 	void (*load)(struct data *d, struct pw_node *n);
 	void (*unload)(struct data *d, struct pw_node *n);
+	void (*routing_sync)(struct data *d);
+	void (*routing_drop)(struct data *d);
 };
 
 struct data {
@@ -130,6 +169,10 @@ struct data {
 	struct spa_hook registry_listener;
 	struct pw_node *nodes[MAX_NODES];
 	int n_nodes;
+	struct routing *routing;
+	struct capture_level capture_levels[MAX_SINK_PAIRS];
+	unsigned int n_capture_levels;
+	bool capture_levels_bad;
 	int speed;            /* 0, 1, 2: single, double or quad speed, as last reported */
 	uint32_t pw_reload;   /* the GUI's pw_reload as last seen */
 	bool no_sink;
@@ -157,9 +200,12 @@ struct data {
 	bool watched;
 
 	int no_autolink;
+	int exit_sync;
 	struct obj objs[MAX_OBJ];
 	int n_objs;
 	bool objs_full;       /* said once */
+	bool graph_dirty;
+	unsigned int graph_quiet_ticks, graph_pending_ticks;
 	struct spa_list links;
 };
 
@@ -181,6 +227,84 @@ static void config_path(const struct data *d, const char *file, char *buf, size_
 	else
 		snprintf(buf, len, "%s/.config/openface-mixer/%s%s%s",
 			 getenv("HOME") ? getenv("HOME") : "/tmp", sub, sep, file);
+}
+
+static void capture_gain_store(struct ofm_shm *shm, unsigned int slot, float gain)
+{
+	uint32_t bits;
+	memcpy(&bits, &gain, sizeof(bits));
+	atomic_store_explicit(&shm->capture_gain[slot], bits, memory_order_relaxed);
+}
+
+static float capture_gain_load(const struct ofm_shm *shm, int slot)
+{
+	if (slot == -1)
+		return 1.0f;
+	if (slot < 0 || slot >= N_IN * 2)
+		return 0.0f;
+	uint32_t bits = atomic_load_explicit(&shm->capture_gain[slot], memory_order_relaxed);
+	float gain;
+	memcpy(&gain, &bits, sizeof(gain));
+	return gain >= 0.0f && gain <= 2.0f ? gain : 0.0f;
+}
+
+static void capture_levels_load(struct data *d, bool initial)
+{
+	char path[512], line[256];
+	config_path(d, "capture-levels.conf", path, sizeof(path));
+	d->n_capture_levels = 0;
+	d->capture_levels_bad = false;
+	if (initial)
+		for (unsigned int i = 0; i < N_IN * 2; i++)
+			capture_gain_store(d->shm, i, 1.0f);
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		if (errno != ENOENT) {
+			fprintf(stderr, "openface-mixer: cannot read %s: %m\n", path);
+			d->capture_levels_bad = true;
+		}
+		return;
+	}
+	while (fgets(line, sizeof(line), f)) {
+		if (line[0] == '#' || line[strspn(line, " \t\r\n")] == '\0')
+			continue;
+		struct capture_level level;
+		int end = 0;
+		if (d->n_capture_levels == MAX_SINK_PAIRS ||
+		    sscanf(line, "%63s %u %f %n", level.name, &level.slot, &level.gain, &end) != 3 ||
+		    line[end] != '\0' || level.slot >= N_IN * 2 ||
+		    !isfinite(level.gain) || level.gain < 0.0f || level.gain > 2.0f) {
+			d->capture_levels_bad = true;
+			break;
+		}
+		for (unsigned int i = 0; i < d->n_capture_levels; i++)
+			if (strcmp(d->capture_levels[i].name, level.name) == 0 ||
+			    d->capture_levels[i].slot == level.slot)
+				d->capture_levels_bad = true;
+		if (d->capture_levels_bad)
+			break;
+		d->capture_levels[d->n_capture_levels++] = level;
+	}
+	if (ferror(f))
+		d->capture_levels_bad = true;
+	fclose(f);
+	if (d->capture_levels_bad) {
+		fprintf(stderr, "openface-mixer: %s is damaged; desktop capture is silenced\n", path);
+		d->n_capture_levels = 0;
+	} else if (initial) {
+		for (unsigned int i = 0; i < d->n_capture_levels; i++)
+			capture_gain_store(d->shm, d->capture_levels[i].slot, d->capture_levels[i].gain);
+	}
+}
+
+static int capture_level_slot(const struct data *d, const char *name)
+{
+	if (d->capture_levels_bad)
+		return -2;
+	for (unsigned int i = 0; i < d->n_capture_levels; i++)
+		if (strcmp(d->capture_levels[i].name, name) == 0)
+			return (int)d->capture_levels[i].slot;
+	return -1;
 }
 
 /* Returns 0, -EBUSY if another engine runs for the device, or another error < 0. */
@@ -247,6 +371,7 @@ static int shm_setup(struct data *d)
 		s->magic = OFM_SHM_MAGIC;
 	}
 	s->engine_pid = (uint32_t)getpid();
+	s->exit_when_idle = 0;
 	return 0;
 }
 
@@ -294,13 +419,20 @@ static struct obj *port_find(struct data *d, uint32_t node_id, const char *name,
 	return NULL;
 }
 
-static int link_exists(struct data *d, uint32_t out_port, uint32_t in_port)
+static int link_confirmed(struct data *d, uint32_t out_port, uint32_t in_port)
 {
 	for (int i = 0; i < d->n_objs; i++) {
 		struct obj *o = &d->objs[i];
 		if (o->type == 3 && o->out_port == out_port && o->in_port == in_port)
 			return 1;
 	}
+	return 0;
+}
+
+static int link_exists(struct data *d, uint32_t out_port, uint32_t in_port)
+{
+	if (link_confirmed(d, out_port, in_port))
+		return 1;
 	struct link_req *r;
 	spa_list_for_each(r, &d->links, link)
 		if (r->out_port == out_port && r->in_port == in_port)
@@ -330,6 +462,7 @@ static void link_proxy_error(void *data, int seq, int res, const char *message)
 {
 	struct link_req *r = data;
 	fprintf(stderr, "openface-mixer: link %u->%u failed: %s\n", r->out_port, r->in_port, message);
+	pw_proxy_destroy(r->proxy);
 }
 
 static const struct pw_proxy_events link_proxy_events = {
@@ -341,7 +474,8 @@ static const struct pw_proxy_events link_proxy_events = {
 
 static void make_link(struct data *d, struct obj *op, struct obj *ip)
 {
-	if (op == NULL || ip == NULL || link_exists(d, op->id, ip->id))
+	if (d->no_autolink || d->core == NULL || op == NULL || ip == NULL ||
+	    link_exists(d, op->id, ip->id))
 		return;
 
 	struct pw_properties *p = pw_properties_new(NULL, NULL);
@@ -406,20 +540,51 @@ static int node_ports(struct data *d, const struct pw_node *n, struct obj *from[
 {
 	static const char *const pos[2][2] = { { "MONO", NULL }, { "FL", "FR" } };
 	const struct pw_node_cfg *c = &n->cfg;
+	if (c->aggregate)
+		return 0;
 	const int8_t *chan = c->chan[d->speed];
 	int chans = chan[1] < 0 ? 1 : 2;
 	struct obj *dp[2];
 	char name[80];
 
 	snprintf(name, sizeof(name), "%s.%s", c->name, c->source ? "in" : "out");
-	struct obj *loop = node_by_prefix(d, name, 1), *dev = device_node(d, c->source);
-	if (loop == NULL || dev == NULL || chan[0] < 0)
+	struct obj *loop = node_by_prefix(d, name, 1);
+	struct obj *dev = c->source ? NULL : device_node(d, false);
+	if (loop == NULL || chan[0] < 0 || (!c->source && dev == NULL))
 		return 0;
-	for (int i = 0; i < chans; i++)
-		dp[i] = device_port(d, dev, c->source, chan[i], false);
-	if (chan[0] < 2 && chan[chans - 1] < 2 && (dp[0] == NULL || dp[chans - 1] == NULL))
+	if (c->source) {
+		if (!d->routing)
+			return 0;
+		dev = device_node(d, true);
+		if (!dev)
+			return 0;
+		snprintf(name, sizeof(name), "ofm-routing-%s", d->be->key);
+		struct obj *routing_node = node_by_prefix(d, name, 1);
+		if (!routing_node)
+			return 0;
+		int found = 0;
+		for (unsigned int i = 0; i < d->routing->plan.count && found < chans; i++) {
+			struct routing_channel *r = &d->routing->plan.channels[i];
+			if (r->capture && strcmp(r->source_name, c->name) == 0) {
+				struct obj *hardware = device_port(d, dev, true, chan[found], false);
+				if (!hardware && chan[found] < 2)
+					hardware = device_port(d, dev, true, chan[found], true);
+				struct obj *input = port_find(d, routing_node->id, r->input, false);
+				if (!hardware || !input || !link_exists(d, hardware->id, input->id))
+					return 0;
+				dp[found++] = port_find(d, routing_node->id, r->output, true);
+			}
+		}
+		if (found != chans)
+			return 0;
+	} else {
 		for (int i = 0; i < chans; i++)
-			dp[i] = device_port(d, dev, c->source, chan[i], true);
+			dp[i] = device_port(d, dev, false, chan[i], false);
+		if (chan[0] < 2 && chan[chans - 1] < 2 &&
+		    (dp[0] == NULL || dp[chans - 1] == NULL))
+			for (int i = 0; i < chans; i++)
+				dp[i] = device_port(d, dev, false, chan[i], true);
+	}
 	for (int i = 0; i < chans; i++) {
 		char lp_name[16];
 		snprintf(lp_name, sizeof(lp_name), "%s_%s", c->source ? "input" : "output",
@@ -433,7 +598,146 @@ static int node_ports(struct data *d, const struct pw_node *n, struct obj *from[
 	return chans;
 }
 
-/* Every sink and source feeds (or records) the interface's channels directly. */
+static bool desktop_link(struct data *d, const struct pw_node *n)
+{
+	const struct pw_node_cfg *c = &n->cfg;
+	struct obj *sink = node_by_prefix(d, "ofm", 1);
+	struct obj *dev = device_node(d, false);
+	bool complete = sink && dev;
+	if (!complete)
+		return false;
+	for (unsigned int i = 0; i < c->n_channels; i++) {
+		int ch = c->desktop_chan[d->speed][i];
+		char name[MAX_CHANNEL_NAME + sizeof("monitor_")];
+		if (ch < 0) {
+			complete = false;
+			continue;
+		}
+		snprintf(name, sizeof(name), "monitor_%s", c->channel_names[i]);
+		struct obj *from = port_find(d, sink->id, name, true);
+		struct obj *to = device_port(d, dev, false, ch, false);
+		if (!to && ch < 2)
+			to = device_port(d, dev, false, ch, true);
+		make_link(d, from, to);
+		if (!from || !to || !link_confirmed(d, from->id, to->id))
+			complete = false;
+	}
+	return complete;
+}
+
+static void routing_link(struct data *d)
+{
+	struct routing *r = d->routing;
+	if (!r)
+		return;
+	char name[96];
+	snprintf(name, sizeof(name), "ofm-routing-%s", d->be->key);
+	struct obj *node = node_by_prefix(d, name, 1);
+	if (!node)
+		return;
+	struct obj *capture_device = device_node(d, true);
+	struct obj *playback_device = device_node(d, false);
+	for (unsigned int i = 0; i < r->plan.count; i++) {
+		const struct routing_channel *c = &r->plan.channels[i];
+		int ch = c->pcm[d->speed];
+		struct obj *dev = c->capture ? capture_device : playback_device;
+		if (!dev || ch < 0)
+			continue;
+		struct obj *hardware = device_port(d, dev, c->capture, ch, false);
+		if (!hardware && ch < 2)
+			hardware = device_port(d, dev, c->capture, ch, true);
+		struct obj *port = port_find(d, node->id, c->capture ? c->input : c->output,
+					     !c->capture);
+		make_link(d, c->capture ? hardware : port, c->capture ? port : hardware);
+	}
+}
+
+static bool routing_hardware_linked(struct data *d, struct obj *node, struct obj *device,
+				    const struct routing_channel *channel)
+{
+	int pcm = channel->pcm[d->speed];
+	if (!node || !device || pcm < 0)
+		return false;
+	struct obj *hardware = device_port(d, device, channel->capture, pcm, false);
+	if (!hardware && pcm < 2)
+		hardware = device_port(d, device, channel->capture, pcm, true);
+	struct obj *port = port_find(d, node->id, channel->capture ? channel->input : channel->output,
+				     !channel->capture);
+	return hardware && port && link_confirmed(d, channel->capture ? hardware->id : port->id,
+						 channel->capture ? port->id : hardware->id);
+}
+
+static void desktop_hardware_status(struct data *d)
+{
+	uint32_t playback[OFM_DESKTOP_PLAY_WORDS] = { 0 };
+	uint32_t capture[OFM_DESKTOP_CAPTURE_WORDS] = { 0 };
+	struct routing *r = d->routing;
+	if (d->core && r) {
+		char name[96];
+		snprintf(name, sizeof(name), "ofm-routing-%s", d->be->key);
+		struct obj *routing = node_by_prefix(d, name, 1);
+		struct obj *sink = node_by_prefix(d, "ofm", 1);
+		struct obj *out = device_node(d, false);
+		struct obj *in = device_node(d, true);
+		for (int n = 0; n < d->n_nodes; n++) {
+			struct pw_node *node = d->nodes[n];
+			const struct pw_node_cfg *cfg = &node->cfg;
+			if (!node->module)
+				continue;
+			if (cfg->aggregate && sink && out) {
+				for (unsigned int i = 0; i + 1 < cfg->n_channels; i += 2) {
+					bool complete = true;
+					for (unsigned int side = 0; side < 2; side++) {
+						unsigned int index = i + side;
+						int pcm = cfg->desktop_chan[d->speed][index];
+						char port_name[MAX_CHANNEL_NAME + sizeof("monitor_")];
+						snprintf(port_name, sizeof(port_name), "monitor_%s",
+							 cfg->channel_names[index]);
+						struct obj *monitor = port_find(d, sink->id, port_name, true);
+						struct obj *hardware = pcm < 0 ? NULL :
+							device_port(d, out, false, pcm, false);
+						if (!hardware && pcm >= 0 && pcm < 2)
+							hardware = device_port(d, out, false, pcm, true);
+						complete = complete && monitor && hardware &&
+							link_confirmed(d, monitor->id, hardware->id) &&
+							index < r->plan.count &&
+							!r->plan.channels[index].capture &&
+							routing_hardware_linked(d, routing, out,
+										&r->plan.channels[index]);
+					}
+					int first = cfg->desktop_chan[0][i];
+					if (complete && first >= 0) {
+						unsigned int bit = (unsigned int)first / 2;
+						playback[bit / 32] |= 1u << (bit % 32);
+					}
+				}
+			} else if (cfg->source && in) {
+				unsigned int found = 0;
+				bool complete = true;
+				unsigned int channels = cfg->chan[0][1] >= 0 ? 2 : 1;
+				for (unsigned int i = 0; i < r->plan.count; i++) {
+					const struct routing_channel *channel = &r->plan.channels[i];
+					if (!channel->capture || strcmp(channel->source_name, cfg->name))
+						continue;
+					found++;
+					complete = complete &&
+						routing_hardware_linked(d, routing, in, channel);
+				}
+				int slot = capture_level_slot(d, cfg->name);
+				int first = cfg->chan[0][0];
+				if (complete && found == channels && first >= 0 && slot != -2) {
+					unsigned int bit = slot >= 0 ? (unsigned int)slot :
+						(unsigned int)first * 2 + (channels == 2);
+					capture[bit / 32] |= 1u << (bit % 32);
+				}
+			}
+		}
+	}
+	memcpy(d->shm->desktop_play_link, playback, sizeof(playback));
+	memcpy(d->shm->desktop_capture_link, capture, sizeof(capture));
+}
+
+/* Link the aggregate desktop sink and any legacy linked nodes. */
 static void relink(struct data *d)
 {
 	int made = 0, linked = 0;
@@ -444,8 +748,17 @@ static void relink(struct data *d)
 		if (n->module == NULL)
 			continue;
 		made++;
+		if (n->cfg.aggregate) {
+			n->linked = desktop_link(d, n);
+			linked += n->linked;
+			continue;
+		}
+		if (!n->cfg.link) {
+			n->linked = false;
+			continue;
+		}
 		int chans = node_ports(d, n, from, to);
-		for (int c = 0; c < chans && !d->no_autolink && d->core; c++)
+		for (int c = 0; c < chans && d->core; c++)
 			make_link(d, from[c], to[c]);
 		n->linked = chans > 0;
 		for (int c = 0; c < chans; c++)
@@ -455,6 +768,8 @@ static void relink(struct data *d)
 	d->shm->pw_nodes = (uint32_t)made;
 	d->shm->pw_linked = (uint32_t)linked;
 	d->shm->sink_linked = made > 0 && linked == made;
+	routing_link(d);
+	desktop_hardware_status(d);
 }
 
 static void registry_global(void *data, uint32_t id, uint32_t permissions,
@@ -506,7 +821,8 @@ static void registry_global(void *data, uint32_t id, uint32_t permissions,
 		return;
 	}
 	d->objs[d->n_objs++] = o;
-	relink(d);
+	d->graph_dirty = true;
+	d->graph_quiet_ticks = 0;
 }
 
 static void registry_global_remove(void *data, uint32_t id)
@@ -516,7 +832,8 @@ static void registry_global_remove(void *data, uint32_t id)
 	if (o == NULL)
 		return;
 	*o = d->objs[--d->n_objs];
-	relink(d);
+	d->graph_dirty = true;
+	d->graph_quiet_ticks = 0;
 }
 
 static const struct pw_registry_events registry_events = {
@@ -547,19 +864,18 @@ static bool node_desc_ok(const char *s)
 	return true;
 }
 
-/* sinks.conf, which the GUI writes: one line per sink or source,
- *	sink|source NAME L1 R1 L2 R2 L4 R4 DESCRIPTION
+/* sinks.conf, which the GUI writes: one line per output pair, sink or source,
+ *	sink|sink-unlinked|source NAME L1 R1 L2 R2 L4 R4 DESCRIPTION
  * NAME the node name, Ln and Rn the left and right PCM channel at speed n (see pw_node_cfg),
- * DESCRIPTION the rest of the line. Empty lines and lines starting with # are skipped. Returns
- * how many there are, or -1 if the text is not such a file. */
-static int nodes_parse(char *text, struct pw_node_cfg *cfg, int max)
+ * DESCRIPTION the rest of the line. Empty lines and lines starting with # are skipped. */
+static int nodes_parse_entries(char *text, struct pw_node_cfg *cfg, int max)
 {
 	int n = 0;
 	char *save = NULL;
 
 	memset(cfg, 0, sizeof(*cfg) * max);
 	for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-		char kind[8], *desc;
+		char kind[16], *desc;
 		int ch[6], off = -1;
 		size_t len;
 
@@ -568,7 +884,7 @@ static int nodes_parse(char *text, struct pw_node_cfg *cfg, int max)
 		if (n == max)
 			return -1;
 		struct pw_node_cfg *c = &cfg[n++];
-		if (sscanf(line, "%7s %63s %d %d %d %d %d %d %n", kind, c->name, &ch[0], &ch[1],
+		if (sscanf(line, "%15s %63s %d %d %d %d %d %d %n", kind, c->name, &ch[0], &ch[1],
 			   &ch[2], &ch[3], &ch[4], &ch[5], &off) != 8 || off < 0)
 			return -1;
 		desc = line + off;
@@ -576,13 +892,15 @@ static int nodes_parse(char *text, struct pw_node_cfg *cfg, int max)
 		while (len && (desc[len - 1] == '\r' || desc[len - 1] == ' '))
 			desc[--len] = '\0';
 		c->source = strcmp(kind, "source") == 0;
-		if ((!c->source && strcmp(kind, "sink") != 0) || !node_name_ok(c->name) ||
+		c->link = strcmp(kind, "sink-unlinked") != 0;
+		if ((!c->source && strcmp(kind, "sink") != 0 &&
+		     strcmp(kind, "sink-unlinked") != 0) || !node_name_ok(c->name) ||
 		    !node_desc_ok(desc) || len >= sizeof(c->desc))
 			return -1;
 		memcpy(c->desc, desc, len + 1);
 		for (int m = 0; m < 3; m++) {
 			int l = ch[2 * m], r = ch[2 * m + 1];
-			if (l < -1 || l > 63 || r < -1 || r > 63 || (l < 0 && r >= 0) ||
+			if (l < -1 || l >= N_PLAY || r < -1 || r >= N_PLAY || (l < 0 && r >= 0) ||
 			    (!c->source && (l < 0) != (r < 0)))
 				return -1;
 			c->chan[m][0] = (int8_t)l;
@@ -592,24 +910,69 @@ static int nodes_parse(char *text, struct pw_node_cfg *cfg, int max)
 	return n;
 }
 
-/* Without a sinks.conf (the GUI has not written one yet), or with one that is damaged: the
- * playback sink on PCM channels 1/2, as before the list. */
-static int nodes_default(const struct data *d, struct pw_node_cfg *cfg)
+/* Selected output pairs share one desktop Audio/Sink node with named channels. */
+static int nodes_parse(char *text, struct pw_node_cfg *cfg, int max)
 {
-	memset(cfg, 0, sizeof(*cfg));
-	if (is_digiface(d)) {
-		snprintf(cfg->name, sizeof(cfg->name), "%s", SINK_NAME);
-		snprintf(cfg->desc, sizeof(cfg->desc), "Openface Mixer Playback");
-	} else {
-		snprintf(cfg->name, sizeof(cfg->name), "%s_%s", SINK_NAME, d->be->key);
-		snprintf(cfg->desc, sizeof(cfg->desc), "Openface Mixer Playback (%s)", d->be->name);
+	struct pw_node_cfg entries[MAX_NODES], desktop = { 0 };
+	unsigned int pairs = 0;
+	int n, out = 0;
+
+	if (max < 1 || max > MAX_NODES)
+		return -1;
+	n = nodes_parse_entries(text, entries, max);
+	if (n < 0)
+		return -1;
+	memset(cfg, 0, sizeof(*cfg) * max);
+
+	for (int i = 0; i < n; i++) {
+		struct pw_node_cfg *entry = &entries[i];
+		if (!entry->source && !entry->link) {
+			const char *label = strncmp(entry->desc, "ofm:", 4) == 0 ?
+				entry->desc + 4 : entry->desc;
+			if (pairs == MAX_SINK_PAIRS || *label == '\0')
+				return -1;
+			for (int side = 0; side < 2; side++) {
+				char *port = desktop.channel_names[pairs * 2 + side];
+				if (snprintf(port, MAX_CHANNEL_NAME, "%s/audio_in %d", label,
+					     side + 1) >= MAX_CHANNEL_NAME)
+					return -1;
+				for (int mode = 0; mode < 3; mode++)
+					desktop.desktop_chan[mode][pairs * 2 + side] =
+						entry->chan[mode][side];
+			}
+			pairs++;
+		} else {
+			if (out == max)
+				return -1;
+			cfg[out++] = *entry;
+		}
 	}
-	for (int m = 0; m < 3; m++)
-		cfg->chan[m][0] = 0, cfg->chan[m][1] = 1;
-	return 1;
+
+	if (pairs) {
+		if (out == max)
+			return -1;
+		desktop.source = false;
+		desktop.link = false;
+		desktop.aggregate = true;
+		desktop.n_channels = pairs * 2;
+		snprintf(desktop.name, sizeof(desktop.name), "ofm");
+		snprintf(desktop.desc, sizeof(desktop.desc), "Openface Mixer Desktop Audio");
+		memmove(cfg + 1, cfg, out * sizeof(*cfg));
+		cfg[0] = desktop;
+		out++;
+	}
+	return out;
 }
 
-/* What the sinks and sources should be now: sinks.conf, or the default. */
+/* Without a sinks.conf, or with one that is damaged, no desktop device is selected. */
+static int nodes_default(const struct data *d, struct pw_node_cfg *cfg)
+{
+	(void)d;
+	memset(cfg, 0, sizeof(*cfg));
+	return 0;
+}
+
+/* What the virtual desktop sinks should be now: sinks.conf, or none. */
 static int nodes_read(const struct data *d, struct pw_node_cfg *cfg)
 {
 	char path[512], text[16384];
@@ -629,8 +992,8 @@ static int nodes_read(const struct data *d, struct pw_node_cfg *cfg)
 		n = nodes_parse(text, cfg, MAX_NODES);
 	}
 	if (n < 0) {
-		fprintf(stderr, "openface-mixer: %s is damaged; ignoring it and making the playback "
-			"sink only\n", path);
+		fprintf(stderr, "openface-mixer: %s is damaged; ignoring it and making no desktop "
+			"audio devices\n", path);
 		return nodes_default(d, cfg);
 	}
 	return n;
@@ -638,7 +1001,8 @@ static int nodes_read(const struct data *d, struct pw_node_cfg *cfg)
 
 static bool node_wanted(const struct data *d, const struct pw_node *n)
 {
-	return d->core && !d->pw_lost && !d->no_sink && n->cfg.chan[d->speed][0] >= 0;
+	return d->core && !d->pw_lost && !d->no_sink &&
+		(n->cfg.aggregate ? n->cfg.n_channels > 0 : n->cfg.chan[d->speed][0] >= 0);
 }
 
 /* Makes the sinks and sources that should be there (connected to PipeWire, on channels the
@@ -654,19 +1018,33 @@ static void nodes_apply(struct data *d)
 	}
 }
 
+static bool node_same_device(const struct pw_node_cfg *old, const struct pw_node_cfg *next)
+{
+	if (!old->source || !next->source)
+		return memcmp(old, next, sizeof(*old)) == 0;
+	if ((old->chan[0][1] >= 0) != (next->chan[0][1] >= 0))
+		return false;
+	struct pw_node_cfg copy = *old;
+	memcpy(copy.chan, next->chan, sizeof(copy.chan));
+	return memcmp(&copy, next, sizeof(copy)) == 0;
+}
+
 /* Reads the list again (the GUI changed it). Sinks and sources that are still the same keep
  * their loopback, so the programs playing to them carry on. */
 static void nodes_load(struct data *d)
 {
 	struct pw_node_cfg cfg[MAX_NODES];
 	struct pw_node *now[MAX_NODES] = { NULL };
+	capture_levels_load(d, false);
 	int n = nodes_read(d, cfg);
 
 	for (int i = 0; i < n; i++) {
 		for (int j = 0; j < d->n_nodes && now[i] == NULL; j++)
-			if (d->nodes[j] && memcmp(&d->nodes[j]->cfg, &cfg[i], sizeof(cfg[i])) == 0)
+			if (d->nodes[j] && node_same_device(&d->nodes[j]->cfg, &cfg[i]))
 				now[i] = d->nodes[j], d->nodes[j] = NULL;
 		if (now[i] == NULL && (now[i] = calloc(1, sizeof(*now[i]))) != NULL)
+			now[i]->cfg = cfg[i];
+		else if (now[i])
 			now[i]->cfg = cfg[i];
 	}
 	for (int j = 0; j < d->n_nodes; j++) {
@@ -700,39 +1078,114 @@ static const struct pw_impl_module_events node_module_events = {
 	.destroy = node_destroyed,
 };
 
-/* The loopback's arguments. The first sink in the list gets the priorities the playback sink
- * always had, so the session manager picks it as the default output; the others don't. */
-static void node_args(const struct data *d, const struct pw_node *n, char *args, size_t len)
+/* Legacy individual sinks keep playback-sink priority on their first sink. */
+static int args_append(char *args, size_t len, size_t *used, const char *format, ...)
+{
+	va_list ap;
+	int n;
+
+	if (*used >= len)
+		return -1;
+	va_start(ap, format);
+	n = vsnprintf(args + *used, len - *used, format, ap);
+	va_end(ap);
+	if (n < 0 || (size_t)n >= len - *used)
+		return -1;
+	*used += (size_t)n;
+	return 0;
+}
+
+static const char *desktop_channel_position(unsigned int channels, unsigned int channel)
+{
+	/* Standard layouts let GNOME's speaker test identify the selected stereo pairs. */
+	static const char *const stereo[] = { "FL", "FR" };
+	static const char *const quad[] = { "FL", "FR", "RL", "RR" };
+	static const char *const six_zero_front[] = { "FL", "FR", "FLC", "FRC", "SL", "SR" };
+	static const char *const cube[] = {
+		"FL", "FR", "RL", "RR", "TFL", "TFR", "TRL", "TRR"
+	};
+	static const char *const extended[] = {
+		"FL", "FR", "RL", "RR", "TFL", "TFR", "TRL", "TRR",
+		"FLC", "FRC", "RLC", "RRC", "SL", "SR", "FLW", "FRW",
+		"FLH", "FRH", "TFLC", "TFRC", "TSL", "TSR"
+	};
+
+	if (channels == 2)
+		return stereo[channel];
+	if (channels == 4)
+		return quad[channel];
+	if (channels == 6)
+		return six_zero_front[channel];
+	if (channels == 8)
+		return cube[channel];
+	return channel < sizeof(extended) / sizeof(extended[0]) ? extended[channel] : NULL;
+}
+
+static int node_args(const struct data *d, const struct pw_node *n, char *args, size_t len)
 {
 	const struct pw_node_cfg *c = &n->cfg;
 	const char *pos = c->chan[d->speed][1] < 0 ? "MONO" : "FL FR";
+	int written;
 	bool first = true;
+
+	if (c->aggregate) {
+		size_t used = 0;
+		if (args_append(args, len, &used,
+				"{ node.description = \"%s\" node.group = \"OpenfaceMixer\""
+				" application.name = \"Openface Mixer\" audio.position = [",
+				c->desc) < 0)
+			return -1;
+		for (unsigned int i = 0; i < c->n_channels; i++) {
+			const char *position = desktop_channel_position(c->n_channels, i);
+			if (position ? args_append(args, len, &used, " %s", position) < 0 :
+				       args_append(args, len, &used, " AUX%u",
+						   i - 22) < 0)
+				return -1;
+		}
+		if (args_append(args, len, &used,
+				" ] capture.props = { node.name = \"ofm\" media.class = Audio/Sink"
+				" node.device-port-name-prefix = \"\" node.channel-names = [") < 0)
+			return -1;
+		for (unsigned int i = 0; i < c->n_channels; i++)
+			if (args_append(args, len, &used, " \"%s\"", c->channel_names[i]) < 0)
+				return -1;
+		if (args_append(args, len, &used,
+				" ] }"
+				" playback.props = { node.name = \"ofm.monitor\" node.autoconnect = false"
+				" node.dont-reconnect = true } }") < 0)
+			return -1;
+		return 0;
+	}
 
 	for (int i = 0; i < d->n_nodes && d->nodes[i] != n; i++)
 		first = first && d->nodes[i]->cfg.source;
 	if (c->source)
-		snprintf(args, len,
-			"{ node.description = \"%s\""
+		written = snprintf(args, len,
+			"{ node.description = \"%s\" node.group = \"OpenfaceMixer\""
 			"  capture.props = { node.name = \"%s.in\" node.autoconnect = false"
 			"                    node.dont-reconnect = true audio.position = [ %s ] }"
 			"  playback.props = { node.name = \"%s\" media.class = Audio/Source"
 			"                     audio.position = [ %s ] } }",
 			c->desc, c->name, pos, c->name, pos);
 	else
-		snprintf(args, len,
-			"{ node.description = \"%s\""
+		written = snprintf(args, len,
+			"{ node.description = \"%s\" node.group = \"OpenfaceMixer\""
 			"  capture.props = { node.name = \"%s\" media.class = Audio/Sink"
 			"                    audio.position = [ FL FR ]%s }"
 			"  playback.props = { node.name = \"%s.out\" node.autoconnect = false"
 			"                     node.dont-reconnect = true audio.position = [ FL FR ] } }",
 			c->desc, c->name, first ? " priority.session = 100 priority.driver = 100" : "",
 			c->name);
+	return written >= 0 && (size_t)written < len ? 0 : -1;
 }
 
 static void node_load(struct data *d, struct pw_node *n)
 {
-	char args[1024];
-	node_args(d, n, args, sizeof(args));
+	char args[16384];
+	if (node_args(d, n, args, sizeof(args)) < 0) {
+		fprintf(stderr, "openface-mixer: arguments too long for %s\n", n->cfg.desc);
+		return;
+	}
 	n->module = pw_context_load_module(d->context, "libpipewire-module-loopback", args, NULL);
 	if (n->module == NULL) {
 		fprintf(stderr, "openface-mixer: could not create %s: %m\n", n->cfg.desc);
@@ -744,6 +1197,218 @@ static void node_load(struct data *d, struct pw_node *n)
 static void node_unload(struct data *d, struct pw_node *n)
 {
 	pw_impl_module_destroy(n->module);   /* node_destroyed() lets go of it */
+}
+
+/* ---------- application routing ports ---------- */
+
+static int routing_plan_make(const struct data *d, struct routing_plan *plan)
+{
+	memset(plan, 0, sizeof(*plan));
+	for (int n = 0; n < d->n_nodes; n++) {
+		const struct pw_node_cfg *cfg = &d->nodes[n]->cfg;
+		unsigned int channels;
+
+		if (cfg->aggregate)
+			channels = cfg->n_channels;
+		else if (cfg->source)
+			channels = cfg->chan[0][1] >= 0 || cfg->chan[1][1] >= 0 ||
+				   cfg->chan[2][1] >= 0 ? 2 : 1;
+		else
+			continue;
+		for (unsigned int i = 0; i < channels; i++) {
+			if (plan->count == MAX_ROUTING_CHANNELS)
+				return -1;
+			struct routing_channel *c = &plan->channels[plan->count++];
+			c->capture = cfg->source;
+			c->gain_slot = c->capture ? capture_level_slot(d, cfg->name) : -1;
+			int in, out;
+			if (c->capture) {
+				snprintf(c->source_name, sizeof(c->source_name), "%s", cfg->name);
+				const char *label = strncmp(cfg->desc, "ofm:", 4) == 0 ?
+					cfg->desc + 4 : cfg->desc;
+				in = snprintf(c->input, sizeof(c->input),
+					      "ofm:hardware_capture/%s/%u#%u", label, i + 1,
+					      plan->count);
+				out = snprintf(c->output, sizeof(c->output),
+					       "ofm:capture/%s/%u#%u", label, i + 1,
+					       plan->count);
+			} else {
+				in = snprintf(c->input, sizeof(c->input),
+					      "ofm:playback/%s#%u", cfg->channel_names[i], i + 1);
+				out = snprintf(c->output, sizeof(c->output),
+					       "ofm:hardware_playback/%s#%u",
+					       cfg->channel_names[i], i + 1);
+			}
+			if (in < 0 || (size_t)in >= sizeof(c->input) ||
+			    out < 0 || (size_t)out >= sizeof(c->output))
+				return -1;
+			for (int mode = 0; mode < 3; mode++)
+				c->pcm[mode] = c->capture ? cfg->chan[mode][i] :
+							     cfg->desktop_chan[mode][i];
+		}
+	}
+	return 0;
+}
+
+static void routing_process(void *data, struct spa_io_position *position)
+{
+	struct routing *r = data;
+	uint32_t frames = position->clock.duration;
+	size_t bytes = frames * sizeof(float);
+	for (unsigned int i = 0; i < r->plan.count; i++) {
+		const float *in = pw_filter_get_dsp_buffer(r->inputs[i], frames);
+		float *out = pw_filter_get_dsp_buffer(r->outputs[i], frames);
+		if (out) {
+			if (!in)
+				memset(out, 0, bytes);
+			else if (!r->plan.channels[i].capture)
+				memcpy(out, in, bytes);
+			else {
+				float gain = capture_gain_load(r->shm, r->plan.channels[i].gain_slot);
+				for (uint32_t n = 0; n < frames; n++)
+					out[n] = in[n] * gain;
+			}
+		}
+	}
+}
+
+static void routing_state(void *data, enum pw_filter_state old,
+			  enum pw_filter_state state, const char *error)
+{
+	struct routing *r = data;
+	(void)old;
+	if (state == PW_FILTER_STATE_ERROR) {
+		fprintf(stderr, "openface-mixer: application routing failed: %s\n",
+			error ? error : "unknown PipeWire error");
+		r->error = true;
+	}
+}
+
+static const struct pw_filter_events routing_events = {
+	PW_VERSION_FILTER_EVENTS,
+	.state_changed = routing_state,
+	.process = routing_process,
+};
+
+static void routing_drop(struct data *d)
+{
+	struct routing *r = d->routing;
+	if (!r)
+		return;
+	d->routing = NULL;
+	spa_hook_remove(&r->listener);
+	pw_filter_destroy(r->filter);
+	free(r);
+}
+
+static void *routing_port(struct pw_filter *filter, enum pw_direction direction, const char *name)
+{
+	struct pw_properties *props = pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio",
+						      PW_KEY_PORT_NAME, name, NULL);
+	if (!props)
+		return NULL;
+	return pw_filter_add_port(filter, direction, PW_FILTER_PORT_FLAG_MAP_BUFFERS, 1,
+				  props, NULL, 0);
+}
+
+/* Only the main loop reads PCM mappings; the realtime callback reads names, slots and audio. */
+static bool routing_remap_sources(struct data *d, const struct routing_plan *plan)
+{
+	struct routing *r = d->routing;
+	if (!r || r->error || r->plan.count != plan->count)
+		return false;
+	for (unsigned int i = 0; i < plan->count; i++) {
+		const struct routing_channel *old = &r->plan.channels[i], *next = &plan->channels[i];
+		if (old->capture != next->capture || old->gain_slot != next->gain_slot ||
+		    strcmp(old->input, next->input) || strcmp(old->output, next->output) ||
+		    strcmp(old->source_name, next->source_name) ||
+		    (!old->capture && memcmp(old->pcm, next->pcm, sizeof(old->pcm))))
+			return false;
+	}
+	char name[96];
+	snprintf(name, sizeof(name), "ofm-routing-%s", d->be->key);
+	struct obj *node = node_by_prefix(d, name, 1);
+	struct obj *device = device_node(d, true);
+	for (unsigned int i = 0; i < plan->count; i++) {
+		struct routing_channel *old = &r->plan.channels[i];
+		const struct routing_channel *next = &plan->channels[i];
+		if (!old->capture || memcmp(old->pcm, next->pcm, sizeof(old->pcm)) == 0)
+			continue;
+		struct obj *port = node ? port_find(d, node->id, old->input, false) : NULL;
+		int ch = next->pcm[d->speed];
+		struct obj *hardware = device && ch >= 0 ? device_port(d, device, true, ch, false) : NULL;
+		if (!hardware && device && ch >= 0 && ch < 2)
+			hardware = device_port(d, device, true, ch, true);
+		struct link_req *link, *tmp;
+		spa_list_for_each_safe(link, tmp, &d->links, link)
+			if (port && link->in_port == port->id &&
+			    (!hardware || link->out_port != hardware->id))
+				pw_proxy_destroy(link->proxy);
+		memcpy(old->pcm, next->pcm, sizeof(old->pcm));
+	}
+	return true;
+}
+
+static void routing_sync(struct data *d)
+{
+	struct routing_plan plan;
+	if (!d->core || d->pw_lost || d->no_sink) {
+		routing_drop(d);
+		return;
+	}
+	if (routing_plan_make(d, &plan) < 0) {
+		fprintf(stderr, "openface-mixer: cannot construct application routing ports\n");
+		routing_drop(d);
+		return;
+	}
+	if (routing_remap_sources(d, &plan))
+		return;
+	routing_drop(d);
+	if (!plan.count)
+		return;
+
+	struct routing *r = calloc(1, sizeof(*r));
+	if (!r) {
+		fprintf(stderr, "openface-mixer: cannot allocate application routing\n");
+		return;
+	}
+	r->plan = plan;
+	r->shm = d->shm;
+	char name[96], description[160];
+	snprintf(name, sizeof(name), "ofm-routing-%s", d->be->key);
+	snprintf(description, sizeof(description), "Openface Mixer Routing (%s)", d->be->name);
+	struct pw_properties *props = pw_properties_new(PW_KEY_NODE_NAME, name,
+			PW_KEY_NODE_DESCRIPTION, description, PW_KEY_MEDIA_CLASS, "Audio/Duplex",
+			PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Duplex",
+			PW_KEY_MEDIA_ROLE, "DSP", PW_KEY_NODE_AUTOCONNECT, "false", NULL);
+	if (!props) {
+		fprintf(stderr, "openface-mixer: cannot allocate routing properties\n");
+		free(r);
+		return;
+	}
+	r->filter = pw_filter_new(d->core, name, props);
+	if (!r->filter) {
+		fprintf(stderr, "openface-mixer: cannot create application routing: %m\n");
+		free(r);
+		return;
+	}
+	pw_filter_add_listener(r->filter, &r->listener, &routing_events, r);
+	d->routing = r;
+	for (unsigned int i = 0; i < plan.count; i++) {
+		r->inputs[i] = routing_port(r->filter, PW_DIRECTION_INPUT, plan.channels[i].input);
+		r->outputs[i] = routing_port(r->filter, PW_DIRECTION_OUTPUT, plan.channels[i].output);
+		if (!r->inputs[i] || !r->outputs[i]) {
+			fprintf(stderr, "openface-mixer: cannot create application routing port\n");
+			routing_drop(d);
+			return;
+		}
+	}
+	int result = pw_filter_connect(r->filter, PW_FILTER_FLAG_RT_PROCESS, NULL, 0);
+	if (result < 0) {
+		fprintf(stderr, "openface-mixer: cannot connect application routing: %s\n",
+			strerror(-result));
+		routing_drop(d);
+	}
 }
 
 /* ---------- hardware mixer ---------- */
@@ -889,8 +1554,16 @@ static void core_error(void *userdata, uint32_t id, int seq, int res, const char
 	d->pw_lost = true;
 }
 
+static void core_done(void *userdata, uint32_t id, int seq)
+{
+	struct data *d = userdata;
+	if (id == PW_ID_CORE && seq == d->exit_sync)
+		d->exit_sync = -1;
+}
+
 static const struct pw_core_events core_events = {
 	PW_VERSION_CORE_EVENTS,
+	.done = core_done,
 	.error = core_error,
 };
 
@@ -905,11 +1578,16 @@ static int pw_up(struct data *d)
 	return 0;
 }
 
-static void pw_down(struct data *d)
+static void links_free(struct data *d)
 {
 	struct link_req *r, *t;
 	spa_list_for_each_safe(r, t, &d->links, link)
 		pw_proxy_destroy(r->proxy);
+}
+
+static void pw_down(struct data *d)
+{
+	links_free(d);
 	pw_proxy_destroy((struct pw_proxy *)d->registry);
 	pw_core_disconnect(d->core);
 	d->registry = NULL;
@@ -921,6 +1599,8 @@ static const struct pw_ops pw_real = {
 	.down = pw_down,
 	.load = node_load,
 	.unload = node_unload,
+	.routing_sync = routing_sync,
+	.routing_drop = routing_drop,
 };
 
 /* Lets go of the connection, with every sink, source and link made through it. */
@@ -928,10 +1608,14 @@ static void pw_drop(struct data *d)
 {
 	d->pw_lost = true;
 	nodes_apply(d);
+	d->pw->routing_drop(d);
 	d->pw->down(d);
 	d->pw_lost = false;
 	d->n_objs = 0;
 	d->objs_full = false;
+	d->graph_dirty = false;
+	d->graph_quiet_ticks = d->graph_pending_ticks = 0;
+	d->exit_sync = 0;
 	d->shm->pw_connected = 0;
 	relink(d);
 }
@@ -942,7 +1626,7 @@ static void pw_connect(struct data *d)
 	if (d->pw->up(d) < 0) {
 		if (!d->pw_said)
 			fprintf(stderr, "openface-mixer: PipeWire is not running; the hardware mixer "
-				"runs without it, and the sinks and sources come once it starts\n");
+				"runs without it, and selected desktop audio devices appear when it starts\n");
 		d->pw_said = true;
 		return;
 	}
@@ -950,6 +1634,7 @@ static void pw_connect(struct data *d)
 	d->pw_said = false;
 	d->shm->pw_connected = 1;
 	nodes_apply(d);
+	d->pw->routing_sync(d);
 	relink(d);
 }
 
@@ -964,16 +1649,77 @@ static void pw_tick(struct data *d)
 		d->pw_tried = d->hw_ticks;   /* the next try in a second: PipeWire takes a moment */
 	} else if (d->core == NULL && d->hw_ticks - d->pw_tried >= HW_RETRY_TICKS)
 		pw_connect(d);
+	if (d->graph_dirty && (++d->graph_quiet_ticks >= PW_SETTLE_TICKS ||
+				++d->graph_pending_ticks >= PW_SETTLE_LIMIT)) {
+		d->graph_dirty = false;
+		d->graph_quiet_ticks = d->graph_pending_ticks = 0;
+		relink(d);
+	}
 	if (s->pw_reload != d->pw_reload) {
 		d->pw_reload = s->pw_reload;
 		nodes_load(d);
 		nodes_apply(d);
-		relink(d);
+		d->pw->routing_sync(d);
+		d->graph_dirty = true;
+		d->graph_quiet_ticks = 0;
 	}
 	if (s->rate && speed_index(s->rate) != d->speed) {
 		d->speed = speed_index(s->rate);
+		links_free(d);
 		nodes_apply(d);
-		relink(d);
+		d->graph_dirty = true;
+		d->graph_quiet_ticks = 0;
+	}
+	if (d->core && !d->no_sink && d->hw_ticks % HW_RETRY_TICKS == 0 &&
+	    (!d->routing || d->routing->error))
+		d->pw->routing_sync(d);
+}
+
+static bool external_playback_linked(const struct data *d)
+{
+	const struct obj *sink = NULL;
+	for (int i = 0; i < d->n_objs; i++)
+		if (d->objs[i].type == 1 && strcmp(d->objs[i].name, "ofm") == 0)
+			sink = &d->objs[i];
+	if (!sink)
+		return false;
+	for (int i = 0; i < d->n_objs; i++) {
+		const struct obj *link = &d->objs[i];
+		if (link->type != 3)
+			continue;
+		for (int j = 0; j < d->n_objs; j++) {
+			const struct obj *port = &d->objs[j];
+			if (port->type == 2 && port->id == link->in_port &&
+			    port->node_id == sink->id && !port->dir_out)
+				return true;
+		}
+	}
+	return false;
+}
+
+static bool desktop_ports_assigned(const struct data *d)
+{
+	for (int i = 0; i < d->n_nodes; i++)
+		if (d->nodes[i]->cfg.source ||
+		    (d->nodes[i]->cfg.aggregate && d->nodes[i]->cfg.n_channels > 0))
+			return true;
+	return false;
+}
+
+static void check_exit(struct data *d)
+{
+	if (!d->shm->exit_when_idle || desktop_ports_assigned(d)) {
+		d->exit_sync = 0;
+	} else if (!d->core) {
+		pw_main_loop_quit(d->loop);
+	} else if (!d->exit_sync) {
+		d->exit_sync = pw_core_sync(d->core, PW_ID_CORE, 0);
+		if (d->exit_sync < 0) {
+			fprintf(stderr, "openface-mixer: cannot check PipeWire links before exit\n");
+			d->exit_sync = -2;
+		}
+	} else if (d->exit_sync == -1 && !d->objs_full && !external_playback_linked(d)) {
+		pw_main_loop_quit(d->loop);
 	}
 }
 
@@ -985,6 +1731,7 @@ static void hw_tick(void *userdata, uint64_t expirations)
 	hw_tick_locked(d);
 	pthread_mutex_unlock(&d->usb_lock);
 	pw_tick(d);
+	check_exit(d);
 }
 
 /* ---------- setup ---------- */
@@ -995,9 +1742,15 @@ static void do_quit(void *userdata, int signal_number)
 	pw_main_loop_quit(d->loop);
 }
 
+static void engine_defaults(struct data *d)
+{
+	memset(d, 0, sizeof(*d));
+}
+
 int main(int argc, char *argv[])
 {
-	struct data d = { 0 };
+	struct data d;
+	engine_defaults(&d);
 
 	static const struct ofm_backend *const backends[] = {
 		&ofm_backend_digiface, &ofm_backend_ff802, &ofm_backend_ufxfw,
@@ -1057,9 +1810,9 @@ int main(int argc, char *argv[])
 	pthread_condattr_setclock(&monotonic, CLOCK_MONOTONIC);
 	pthread_cond_init(&d.meter_wake, &monotonic);
 
-	/* The hardware mixer comes first and needs no PipeWire: the sinks and sources follow
-	 * whenever PipeWire is there (pw_tick) */
+	/* The hardware mixer needs no PipeWire; selected virtual sinks are loaded when available. */
 	d.context = pw_context_new(pw_main_loop_get_loop(d.loop), NULL, 0);
+	capture_levels_load(&d, true);
 	nodes_load(&d);
 	relink(&d);
 	pw_connect(&d);

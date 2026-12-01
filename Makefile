@@ -4,7 +4,7 @@ CFLAGS  ?= -O2 -Wall -Wextra -Wno-unused-parameter
 PW_FLAGS = $(shell pkg-config --cflags --libs libpipewire-0.3 libusb-1.0)
 ENGINE   = engine/openface-mixer-engine
 
-.PHONY: all engine run run-engine test lint install uninstall clean help
+.PHONY: all engine routing-prototype test-routing-prototype run run-engine test lint install uninstall clean help
 
 all: engine ## Build everything (just the engine; the GUI is plain Python)
 
@@ -18,6 +18,14 @@ ENGINE_HDR = engine/backend.h engine/digiface_usb.h engine/fireface_fw.h engine/
 
 $(ENGINE): $(ENGINE_SRC) $(ENGINE_HDR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(ENGINE_SRC) $(PW_FLAGS) -lm
+
+routing-prototype: engine/openface-routing-prototype ## Build the standalone JACK routing experiment
+
+engine/openface-routing-prototype: engine/openface-routing-prototype.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< $(shell pkg-config --cflags --libs jack)
+
+test-routing-prototype: routing-prototype ## Test standalone and integrated routing on private PipeWire
+	CC="$(CC)" python3 tests/run_routing_prototype_test.py
 
 run: engine ## Run the GUI from the source tree (starts the local engine build if none is running)
 	python3 -m openface_mixer
@@ -54,7 +62,7 @@ uninstall: ## Remove the user install (keeps saved mixes)
 	./scripts/uninstall.sh
 
 clean: ## Remove build output
-	rm -f $(ENGINE) tests/test_digiface_usb tests/test_fireface_fw tests/test_fireface_usb tests/test_hdspe \
+	rm -f $(ENGINE) engine/openface-routing-prototype tests/test_digiface_usb tests/test_fireface_fw tests/test_fireface_usb tests/test_hdspe \
 		tests/test_matrix_file tests/test_engine_loop
 	find . -name __pycache__ -prune -exec rm -rf {} +
 

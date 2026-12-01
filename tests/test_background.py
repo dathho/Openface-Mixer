@@ -106,7 +106,7 @@ class EngineStartTest(WindowCase):
         w._engine_up, w.engine_error = False, None
         self.addCleanup(lambda: (setattr(w, "_engine_due", 0.0), w.pace_timers()))
         self.start = mock.Mock(return_value=(True, "started"))
-        self.stop = mock.Mock()
+        self.stop = mock.Mock(return_value=None)
         for patch in (mock.patch.object(app.time, "sleep", side_effect=AssertionError("slept")),
                       mock.patch.object(w.engine, "start", self.start),
                       mock.patch.object(w.engine, "stop", self.stop)):
@@ -223,6 +223,15 @@ class EngineStartTest(WindowCase):
                 mock.patch.object(w, "push_matrix") as push:
             w.poll_engine()
             push.assert_called_once_with()
+
+    def test_failed_stop_is_shown_without_starting_another_engine(self):
+        w = self.w
+        self.stop.return_value = "Could not stop engine"
+        w.restart_engine()
+        self.assertEqual(w.engine_error, "Could not stop engine")
+        self.assertFalse(w._start_timer.isActive())
+        self.assertIn("Could not stop engine", w.settings.status_note.text())
+        self.start.assert_not_called()
 
     def test_the_mix_is_sent_when_the_engine_comes_up(self):
         w = self.w

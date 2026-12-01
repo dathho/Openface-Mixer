@@ -62,7 +62,7 @@ class Device:
     def pcm_channels(self, kind, mode):
         """The inputs ("in") or playback channels ("play") the driver streams at speed mode
         1/2/4, in the order of its PCM channels, which PipeWire's ports follow (capture_AUXn,
-        playback_AUXn): the desktop sinks and sources are linked by it (sinks.py)."""
+        playback_AUXn): the desktop sinks and sources are routed by it (sinks.py)."""
         return self.channels(kind, mode)
 
     def chan_label(self, kind, c, mode):

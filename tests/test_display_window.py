@@ -74,28 +74,50 @@ class LayoutTest(WindowCase):
     def view(self):
         return {k: self.w.st[k] for k in m.LAYOUT_KEYS}
 
-    def test_control_room_visibility_is_saved_without_changing_audio(self):
-        box = self.w.settings.show_boxes[m.CONTROL_ROOM_VIEW]
-        self.assertEqual(box.text(), "Cntrl Rm")
+    def test_control_room_visibility_is_saved_and_follows_layouts(self):
+        from openface_mixer import control_room
+        w, panel = self.w, self.w.settings
+        box = panel.show_boxes[m.CONTROL_ROOM_VIEW]
+        room = control_room.control_room(w.st)
+        old_phones, old_slot = room["phones"][:], w.st["layouts"][3]
+        self.addCleanup(w.st["layouts"].__setitem__, 3, old_slot)
+        self.addCleanup(w.control._set, "phones", old_phones)
         self.addCleanup(box.setChecked, True)
-        old_slot = self.w.st["layouts"][3]
-        self.addCleanup(self.w.st["layouts"].__setitem__, 3, old_slot)
-        before = m.extract_mix(self.w.st)
-        outputs = list(self.w.row_out.strips)
-        with mock.patch.object(self.w.engine, "write_matrix") as write:
+        self.assertEqual(box.text(), "Cntrl Rm")
+        self.assertTrue(box.isChecked())
+        self.assertFalse(w.control_mixer.isHidden())
+        self.settle()
+        self.assertGreaterEqual(box.width(), box.sizeHint().width())
+        self.assertLess(box.mapTo(panel, box.rect().bottomRight()).x(), panel.width())
+        before = m.extract_mix(w.st)
+        outputs = list(w.row_out.strips)
+        with mock.patch.object(w.engine, "write_matrix") as write:
             box.setChecked(False)
-            self.assertTrue(self.w.control_mixer.isHidden())
-            self.assertTrue(self.w.control_heading.isHidden())
-            self.assertEqual(self.w.row_out.strips, outputs)
-            self.assertEqual(m.extract_mix(self.w.st), before)
+            self.assertTrue(w.control_mixer.isHidden())
+            self.assertTrue(w.control_heading.isHidden())
+            self.assertEqual(w.row_out.strips, outputs)
+            self.assertEqual(m.extract_mix(w.st), before)
             write.assert_not_called()
+        w.control._set("phones", [])
+        self.assertTrue(w.control_mixer.isHidden())
         self.store(3, "No Control Room")
-        self.assertIn(m.CONTROL_ROOM_VIEW, self.w.st["layouts"][3]["hidden"])
+        w.save()
+        saved, problem = config.load_state(w.dev)
+        self.assertIsNone(problem)
+        self.assertIn(m.CONTROL_ROOM_VIEW, saved["hidden"])
+        self.assertIn(m.CONTROL_ROOM_VIEW, saved["layouts"][3]["hidden"])
+        from openface_mixer import app
+        with mock.patch.object(app, "load_state", return_value=(saved, None)):
+            reopened = app.MainWindow(w.dev)
+        self.addCleanup(reopened.deleteLater)
+        self.settle()
+        self.assertFalse(reopened.settings.show_boxes[m.CONTROL_ROOM_VIEW].isChecked())
+        self.assertTrue(reopened.control_mixer.isHidden())
         box.setChecked(True)
-        self.w.settings.layout_btns[3].click()
+        self.assertFalse(w.control_mixer.isHidden())
+        panel.layout_btns[3].click()
         self.assertFalse(box.isChecked())
-        self.assertTrue(self.w.control_mixer.isHidden())
-        self.assertEqual(m.extract_mix(self.w.st), before)
+        self.assertTrue(w.control_mixer.isHidden())
 
     def test_store_and_recall(self):
         w, panel = self.w, self.w.settings
@@ -160,6 +182,22 @@ class LayoutTest(WindowCase):
 
 class HdspeLayoutTest(LayoutTest):      # other channel groups; every device: test_config
     device = "aio"
+
+
+class FireWireControlRoomDisplayTest(WindowCase):
+    device = "ufxfw"
+
+    def test_control_room_checkbox_fits_and_hides_the_section(self):
+        box = self.w.settings.show_boxes[m.CONTROL_ROOM_VIEW]
+        self.addCleanup(box.setChecked, True)
+        self.settle()
+        self.assertGreaterEqual(box.width(), box.sizeHint().width())
+        self.assertLess(box.mapTo(self.w.settings, box.rect().bottomRight()).x(),
+                        self.w.settings.width())
+        box.setChecked(False)
+        self.assertTrue(self.w.control_mixer.isHidden())
+        box.setChecked(True)
+        self.assertFalse(self.w.control_mixer.isHidden())
 
 
 if __name__ == "__main__":

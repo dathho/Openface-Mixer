@@ -623,12 +623,13 @@ class Strip(QFrame):
 
         btns = QHBoxLayout()
         btns.setSpacing(px(2))
+        lay.addLayout(btns)
         btns.addStretch()
         w = 17 if show_solo else 26   # three buttons have to fit the strip width
         self.solo = small_button("S", SOLO.name(), "#0b0f1c", width=w,
                                  tip="Solo in the current submix (solo-in-place)")
-        self.solo.setVisible(show_solo)
         btns.addWidget(self.solo)
+        self.solo.setVisible(show_solo)
         self.mute = small_button("M", "#2ad4ff", tip="Mute", width=w)
         self._mute_style = self.mute.styleSheet()
         self._group_muted = 0
@@ -636,14 +637,13 @@ class Strip(QFrame):
         # an output's Cue: its submix plays on Main Out (TotalMix's Cue)
         self.cue = small_button("Cue", SOLO.name(), "#0b0f1c", width=w,
                                 tip="Hear this output's submix on Main Out")
-        self.cue.setVisible(show_cue)
         btns.addWidget(self.cue)
+        self.cue.setVisible(show_cue)
         self.stereo = small_button("ST", "#ffffff", "#0b0f1c", tip="Stereo-link this channel pair",
                                    width=w)
-        self.stereo.setVisible(show_stereo)
         btns.addWidget(self.stereo)
+        self.stereo.setVisible(show_stereo)
         btns.addStretch()
-        lay.addLayout(btns)
 
         # TotalMix FX: EQ and D open the strip's effect panels and light while an effect is on
         self.eq_btn = fx_button("EQ", "Low Cut and EQ")
@@ -686,6 +686,13 @@ class Strip(QFrame):
         readouts.addWidget(self.peak)
         lay.addLayout(readouts)
 
+        self.destination = QToolButton()
+        self.destination.setFont(font(SANS, 9))
+        self.destination.setCursor(Qt.PointingHandCursor)
+        self.destination.hide()
+        lay.addWidget(self.destination)
+        self._destination = None
+
         self.fader.changed.connect(lambda db: self.value.setText(fmt_db(db)))
         self.fader.type_requested.connect(self.type_level)
         self.meter.peak_changed.connect(self._show_peak)
@@ -693,6 +700,19 @@ class Strip(QFrame):
             b.toggled.connect(lambda _on: self.show_flags())
         self._set_title()
         self.set_selected(False)
+
+    def set_destination(self, name, enabled):
+        if self._destination == (name, enabled):
+            return
+        self._destination = (name, enabled)
+        f = self.destination.font()
+        f.setBold(enabled)
+        self.destination.setFont(f)
+        self.destination.setStyleSheet("QToolButton{color:#56e39f}" if enabled else "")
+        self.destination.setText(self.destination.fontMetrics().elidedText(
+            name, Qt.ElideRight, self.width_px - px(16)))
+        self.destination.setToolTip(f"Output: {name} · choose destinations and routing")
+        self.destination.setAccessibleName(f"{self.name} output: {name}")
 
     def _set_title(self):
         """Shorten a long (custom) name to fit the tag beside its icon; the tooltip has it in
@@ -738,7 +758,8 @@ class Strip(QFrame):
                 edit._end()
             self._put_away = [w for w in (
                 self.settings_btn, self.pan, self.pan_text, self.solo, self.mute, self.cue,
-                self.stereo, self.eq_btn, self.dyn_btn, self.fader, self.value, self.peak)
+                self.stereo, self.eq_btn, self.dyn_btn, self.fader, self.value, self.peak,
+                self.destination)
                 if not w.isHidden()]
         for w in self._put_away:
             w.setVisible(not on)

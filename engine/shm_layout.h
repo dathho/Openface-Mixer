@@ -13,6 +13,7 @@
 #define OPENFACE_MIXER_SHM_LAYOUT_H
 
 #include <stdint.h>
+#include <stdatomic.h>
 
 #define OFM_N_IN    94                      /* hardware inputs (Fireface UFX III: 94) */
 #define OFM_N_PLAY  94                      /* playback channels from the computer */
@@ -22,9 +23,14 @@
 #define OFM_SHM_MAGIC   0x584d464fu /* "OFMX" in little-endian byte order */
 #define OFM_N_DEV_CMD 4096                  /* device setting command slots (802/UFX/UCX II effects) */
 
-#define OFM_SHM_VERSION 10
+#define OFM_SHM_VERSION 17
+#define OFM_DESKTOP_PLAY_WORDS ((OFM_N_PLAY + 63) / 64)
+#define OFM_DESKTOP_CAPTURE_WORDS ((OFM_N_IN * 2 + 31) / 32)
 
-/* Header is exactly 64 bytes; all fields but gui_heartbeat are written by the engine. */
+_Static_assert(sizeof(_Atomic uint32_t) == 4 && ATOMIC_INT_LOCK_FREE == 2,
+	       "desktop capture gain requires lock-free 32-bit atomics");
+
+/* Header is exactly 64 bytes; gui_heartbeat and exit_when_idle are written by the GUI. */
 struct ofm_shm {
 	uint32_t magic;
 	uint32_t version;
@@ -36,14 +42,15 @@ struct ofm_shm {
 	uint32_t hw_state;       /* DFU_STATE_* (digiface_usb.h) */
 	uint32_t hw_nodes;       /* hardware mixer nodes in use */
 	uint32_t hw_levels;      /* 1 while the meters come from the hardware */
-	uint32_t sink_linked;    /* 1 while every desktop sink and source (pw_nodes) is linked */
+	uint32_t sink_linked;    /* legacy: 1 while every desktop sink/source (pw_nodes) is linked */
 	uint32_t dev_status;     /* device status word (Fireface 802: sync status register;
 	                          * Fireface 800: first status quadlet) */
 	uint32_t dev_status2;    /* Fireface 800: second status quadlet */
 	uint32_t gui_heartbeat;  /* written by the GUI: incremented each time it reads the meters.
 	                          * While it stands still nobody is looking, and the engine reads
 	                          * the device's meters at its idle rate */
-	uint32_t reserved[2];
+	uint32_t exit_when_idle; /* GUI closed: exit when no desktop ports or playback links remain */
+	uint32_t reserved[1];
 
 	/* Written by the GUI: linear gain from source k to output channel o.
 	 * Pan and source mute are folded in; the output master is separate. */
@@ -72,14 +79,18 @@ struct ofm_shm {
 	float over_src[OFM_N_SRC];
 	float over_out[OFM_N_OUT];
 
-	/* PipeWire (version 9): the desktop sinks and sources the engine makes, from sinks.conf in
-	 * the device's config directory. The GUI counts pw_reload up after it writes that file, and
-	 * the engine then reads it again. The rest the engine writes. */
+	/* PipeWire status/reload block (version 9), retained for layout compatibility. */
 	uint32_t pw_reload;
 	uint32_t pw_connected;   /* 1 while the engine is connected to PipeWire */
-	uint32_t pw_nodes;       /* sinks and sources made (those on channels the interface has
-	                          * at its current speed) */
+	uint32_t pw_nodes;       /* virtual playback sinks made */
 	uint32_t pw_linked;      /* those of them linked to the interface */
+
+	/* Linear recording gains, indexed by input channel * 2 + stereo selection. */
+	_Atomic uint32_t capture_gain[OFM_N_IN * 2];
+
+	/* Confirmed hardware links: playback PCM pair; capture device gain-slot identity. */
+	uint32_t desktop_play_link[OFM_DESKTOP_PLAY_WORDS];
+	uint32_t desktop_capture_link[OFM_DESKTOP_CAPTURE_WORDS];
 };
 
 #endif

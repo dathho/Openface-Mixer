@@ -48,19 +48,49 @@ class LightsTest(WindowCase):
         self.assertIn("Check driver", self.poll(hw="wrong-driver").hw_label.text())
         self.assertIn("Connecting", self.poll(hw="starting").hw_label.text())
 
-    def test_engine_and_sink(self):
+    def test_engine_status(self):
         from openface_mixer import theme
         cyan, red = theme.CYAN.name(), theme.RED.name()
         panel = self.poll(hw="active")
         self.assertEqual(dot(panel.eng_label.text()), cyan)
-        self.assertIsNone(dot(panel.sink_label.text()))             # linked: just the words
         panel = self.poll(processing=False, sink_linked=False)
         self.assertEqual(dot(panel.eng_label.text()), red)
-        self.assertEqual(dot(panel.sink_label.text()), red)
         panel = self.poll()                                         # no engine
         self.assertEqual(dot(panel.eng_label.text()), red)
         self.assertEqual(dot(self.w.status.text()), red)
         self.assertIn("Engine stopped", self.w.status.text())
+
+    def test_desktop_audio_hardware_link_status_and_tooltip(self):
+        from openface_mixer import theme
+        st = self.w.st
+        st["desktop_capture"] = [{"ch": 4, "stereo": False}, {"ch": 4, "stereo": True}]
+        st["desktop_playback"] = [4, 6]
+        status = {"pipewire": True, "desktop_play_links": (1, 0),
+                  "desktop_capture_links": (1 << 8, 0, 0, 0, 0, 0)}
+        panel = self.poll(**status)
+        label = panel.desktop_audio_label
+        self.assertEqual(dot(label.text()), theme.RED.name())
+        self.assertIn("2 of 4 linked", label.text())
+        tip = label.toolTip()
+        self.assertIn("Input: A1 1 — Linked", tip)
+        self.assertIn("Input: A1 1/2 — Not linked", tip)
+        self.assertIn("Output: A1 1/2 — Linked", tip)
+        self.assertIn("Output: A1 3/4 — Not linked", tip)
+        status["desktop_play_links"] = (3, 0)
+        status["desktop_capture_links"] = (3 << 8, 0, 0, 0, 0, 0)
+        self.assertEqual(dot(self.poll(**status).desktop_audio_label.text()), theme.CYAN.name())
+        st["desktop_capture"] = [{"ch": 4, "stereo": False, "id": 0},
+                                 {"ch": 4, "stereo": False}]
+        status["desktop_capture_links"] = (1, 0, 0, 0, 0, 0)
+        tip = self.poll(**status).desktop_audio_label.toolTip()
+        self.assertIn("Input: A1 1 (device AES L) — Linked", tip)
+        self.assertIn("Input: A1 1 — Not linked", tip)
+        self.assertEqual(dot(self.poll(**{**status, "pipewire": False})
+                             .desktop_audio_label.text()), theme.RED.name())
+        self.assertIn("Unknown", self.poll().desktop_audio_label.toolTip())
+        st["desktop_capture"] = []
+        st["desktop_playback"] = []
+        self.assertEqual(dot(self.poll(**status).desktop_audio_label.text()), theme.MUTED)
 
     def test_no_ring_and_no_amber_anywhere(self):
         from PySide6.QtWidgets import QLabel
@@ -96,14 +126,15 @@ class LightsTest(WindowCase):
         self.assertNotIn(theme.WARN.name(), text)
 
     def test_digiface_profile_lights(self):
-        from openface_mixer import theme
+        from openface_mixer import config, theme
         from openface_mixer.devices import DEVICES
         from openface_mixer.hardware import Hardware
         from openface_mixer.model import default_state
         from openface_mixer.settings_panel import SettingsPanel
         dev = DEVICES["digiface"]
         with mock.patch("openface_mixer.updater.install_source", return_value=None):
-            panel = SettingsPanel(Hardware(dev.alsa_card), dev, default_state())
+            panel = SettingsPanel(Hardware(dev.alsa_card), dev,
+                                  config.ready_state(default_state(), dev))
         self.addCleanup(panel.deleteLater)
         panel.update_profile(None, None, False)
         self.assertEqual(dot(panel.profile.text()), theme.MUTED)

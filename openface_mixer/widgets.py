@@ -562,7 +562,7 @@ class Strip(QFrame):
 
     def __init__(self, key, title, channels, kind, show_pan=True, show_stereo=False,
                  show_solo=False, show_settings=False, standard=None, color=None, icon=None,
-                 show_fx=False, show_cue=False, parent=None):
+                 show_fx=False, show_cue=False, parent=None, name_badge=None):
         super().__init__(parent)
         self.key = key
         self.name = title                    # shown name (custom or standard), unshortened
@@ -592,6 +592,13 @@ class Strip(QFrame):
         self.title.setCursor(Qt.PointingHandCursor if kind == "out" else Qt.ArrowCursor)
         self.title.clicked.connect(self.clicked.emit)
         self.title.double_clicked.connect(self.rename_requested.emit)
+        self.name_badge = None
+        if name_badge:
+            self.name_badge = QLabel(name_badge)
+            self.name_badge.setAlignment(Qt.AlignCenter)
+            self.name_badge.setFixedWidth(px(12))
+            self.name_badge.setFont(font(SANS, 10, QFont.Bold))
+            self.name_badge.setStyleSheet(f"color:{CYAN.name()}")
         # channel settings (TotalMix's wrench): phase, level, 48V, ... where the device has them
         self.settings_btn = QToolButton()
         self.settings_btn.setText("⚙")
@@ -603,6 +610,8 @@ class Strip(QFrame):
         self.set_settings_active(False)
         title_row = QHBoxLayout()
         title_row.setSpacing(1)
+        if self.name_badge is not None:
+            title_row.addWidget(self.name_badge)
         title_row.addWidget(self.title, 1)
         title_row.addWidget(self.settings_btn)
         self.settings_btn.setVisible(show_settings)
@@ -672,6 +681,9 @@ class Strip(QFrame):
         mid.setSpacing(1)
         mid.setContentsMargins(0, 0, 0, 0)
         self.fader = Fader()
+        self.fader.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.fader.customContextMenuRequested.connect(
+            lambda pos: self.context_requested.emit(self.fader.mapToGlobal(pos)))
         self.meter = Meter(len(channels))
         mid.addStretch()
         mid.addWidget(self.fader)
@@ -756,6 +768,8 @@ class Strip(QFrame):
         full."""
         with_settings = self._with_settings and not self.folded
         width = self.width_px - px(10) - (px(15) if with_settings else 0)
+        if self.name_badge is not None:
+            width -= self.name_badge.width() + 1
         if self.icon:
             width -= px(16)
         self.title.setText(QFontMetrics(self.title.font()).elidedText(self.name, Qt.ElideRight,
@@ -1019,7 +1033,11 @@ class Row(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setFrameShape(QFrame.NoFrame)
-        lay.addWidget(self.scroll, 1)
+        self.content_row = QHBoxLayout()
+        self.content_row.setContentsMargins(0, 0, 0, 0)
+        self.content_row.setSpacing(px(4))
+        self.content_row.addWidget(self.scroll, 1)
+        lay.addLayout(self.content_row, 1)
         self.strips = []
         self.docks = {}             # docked panel -> key of the strip it is right of, or None
         self._stretch()

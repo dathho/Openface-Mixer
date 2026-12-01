@@ -33,7 +33,7 @@ openface_mixer/         Python GUI package (run with `python3 -m openface_mixer`
   fx.py                 TotalMix FX effects (802, UCX II): model, defaults and DSP commands (no Qt)
   fx_panels.py          the EQ, Dynamics, Room EQ and Reverb / Echo panels
   osc_remote.py         TotalMix Global OSC: codec, fader curve, state ⇄ addresses (no Qt)
-  remote_link.py        the OSC remote's UDP socket, sidebar section and autostart entry
+  remote_link.py        the OSC remote's UDP socket and sidebar section
   commands.py           --dim, --mute-main, --recall, --show for a running window: lines on its socket (no Qt)
   tray.py               when the tray icon shows, its menu, state and tooltip (no Qt)
   tray_icon.py          the system tray icon (QSystemTrayIcon) built from tray.py
@@ -41,7 +41,7 @@ openface_mixer/         Python GUI package (run with `python3 -m openface_mixer`
   engine.py             shared-memory client + starting/stopping the engine
   hardware.py           Digiface and HDSPe ALSA controls via amixer, PipeWire card profile via pactl,
                         PipeWire's rate and buffer via pw-metadata
-  sinks.py              the desktop sinks and sources: checking the list, PCM channels, sinks.conf (no Qt)
+  sinks.py              selected virtual desktop playback sinks (no Qt)
   widgets.py            custom-painted Meter, Fader, Knob, channel Strip, Row
   wheel.py              mouse wheel and touchpad steps for faders, knobs and matrix cells (no Qt)
   matrix_view.py        the routing grid
@@ -110,10 +110,12 @@ checkouts that have seen it. If a release is wrong, tag a fixed patch version.
 ## Testing without hardware
 
 The unit tests need no audio device. Without the interface the engine still runs and reports
-`no-device`, and it runs without PipeWire too; `--no-autolink` keeps it from linking the desktop
-sinks and sources, `--no-sink` from making them. `make run-engine DEVICE=ff802`
+`no-device`. The engine creates virtual playback sinks only for outputs selected in the GUI, and
+does not link them to the interface's PipeWire nodes; `make run-engine DEVICE=ff802`
 runs the Fireface 802 engine, and `python3 -m openface_mixer --device ff802` its GUI (`ff802usb`
 for the 802 over USB, `ff800` for the Fireface 800, `raydat` for the HDSPe RayDAT).
+The GUI run from a checkout starts that checkout's built engine, even if an installed engine
+service exists; `make engine` builds it. Update the installed copy separately with `make install`.
 
 The GUI also runs offscreen (`QT_QPA_PLATFORM=offscreen`), which is useful for screenshots
 and smoke tests. `tests/test_gui_smoke.py` does that for every device with a stub engine and a

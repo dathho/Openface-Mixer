@@ -79,6 +79,24 @@ class ControlRoomTest(unittest.TestCase):
         self.assertEqual(list(g), list(m.compute_matrix(st)))
         self.assertEqual(list(og), list(m.compute_out_gains(st)))
 
+    def test_unassigned_main_preserves_outputs_and_phones(self):
+        st = mixed()
+        room = cr.control_room(st)
+        room.update(main=cr.NO_PAIR, main_b=1, speaker_b=True, dim=True, mono=True, ext_in=True)
+        g, og = cr.apply(st, m.compute_matrix(st), m.compute_out_gains(st), cue=2)
+        self.assertEqual(list(g), list(m.compute_matrix(st)))
+        self.assertEqual(list(og), list(m.compute_out_gains(st)))
+        self.assertFalse(cr.has_speaker_b(st))
+        self.assertTrue(cr.toggle(st, "dim"))
+        self.assertTrue(room["dim"])
+        before = list(o["gain"] for o in st["out"])
+        self.assertEqual(cr.step_volume(st, 1), (cr.NO_PAIR, m.NEG_INF))
+        self.assertEqual([o["gain"] for o in st["out"]], before)
+        room.update(phones=[3], encoder="phones", talkback=True, talkback_src=7)
+        self.assertEqual(cr.step_volume(st, -2)[0], 3)
+        g, _ = run(st)
+        self.assertEqual(gain(g, 6, 7), 1.0)
+
     def test_old_state_unassigns_speaker_b_unless_on(self):
         st = mixed()
         st["control_room"] = {"main_b": 1, "speaker_b": False}
@@ -205,7 +223,7 @@ class LoadTest(unittest.TestCase):
 
     def test_wrong_values_go_back_to_their_defaults(self):
         base = cr.default_control_room(8)
-        bad = {"main": (m.N_PAIRS, -1, "x", 1.5, True, None),
+        bad = {"main": (m.N_PAIRS, -2, -1.0, "x", 1.5, True, None),
                "phones": (m.N_PAIRS, "x", [m.N_PAIRS], [1, "x"], [0, 1, 2, 3, 4], 1.5, None, True),
                "recall_db": (6.5, -81, "x", None, float("nan"), True),
                "main_b": (m.N_PAIRS, -2, "x"), "talkback_src": (m.N_IN, -4, "a"),
@@ -231,6 +249,11 @@ class LoadTest(unittest.TestCase):
         st["control_room"] = dict(good, talkback=True)
         self.assertEqual(cr.load(st, 8), good)       # all but Talkback, which is switched off
         self.usable(st)
+
+    def test_unassigned_main_is_preserved(self):
+        st = m.default_state()
+        st["control_room"] = dict(cr.default_control_room(8), main=cr.NO_PAIR)
+        self.assertEqual(cr.load(st, 8)["main"], cr.NO_PAIR)
 
     def test_old_control_room_is_still_upgraded(self):
         st = m.default_state()

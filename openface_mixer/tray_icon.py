@@ -18,8 +18,8 @@ from .theme import CYAN, RED
 APP_ICON = Path(__file__).parent / "openface-mixer.svg"
 SIZES = (16, 22, 24, 32, 48, 64)          # panel icon sizes at 1x and 2x
 BADGE = {tray.ON: CYAN, tray.FAULT: RED}
-RETRY_MS, RETRIES = 3000, 40              # at login the tray may come up after the app: look
-                                          # again for two minutes, then run without an icon
+RETRY_MS, RETRIES = 3000, 40              # the tray may come up after the app: look again for
+                                          # two minutes, then run without an icon
 
 
 def state_icon(state):

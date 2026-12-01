@@ -14,8 +14,9 @@ WORKSPACE_FORMAT = "openface-mixer-workspace"
 WORKSPACE_VERSION = 1   # the parts inside have their own (state, presets)
 # never in a workspace: solo, which never survives a restart either, the OSC remote's
 # settings, which belong to this computer's network (a file must not open a port), and the
-# desktop sinks and sources, which this computer's programs play to and record from
-NOT_IN_WORKSPACE = ("solo", "remote", "sinks")
+# desktop sinks and sources and their playback route, which belong to this computer
+NOT_IN_WORKSPACE = ("solo", "remote", "sinks", "desktop_playback", "desktop_capture",
+                    "desktop_capture_levels")
 
 
 def load_channel_fx_presets(path):
@@ -160,7 +161,8 @@ def import_workspace(path, dev):
     arc.assignment), and converted from older versions as those are. Raises ValueError, with
     a sentence to show, for a file that is not a workspace, is for another interface or has a
     damaged mix or preset; OSError for one that can't be read. Nothing is changed. The state
-    has no solo, no OSC remote settings and no desktop sinks and sources (NOT_IN_WORKSPACE)."""
+    has no solo, no OSC remote settings, or desktop sinks, sources and playback route
+    (NOT_IN_WORKSPACE)."""
     try:
         data = json.loads(Path(path).read_text())
     except (ValueError, RecursionError):
@@ -178,6 +180,9 @@ def import_workspace(path, dev):
         raise ValueError("The mix in this workspace is damaged.") from None
     st.pop("remote", None)
     st.pop("sinks", None)
+    st.pop("desktop_playback", None)
+    st.pop("desktop_capture", None)
+    st.pop("desktop_capture_levels", None)
     slots, damaged = read_slots(data.get("presets"))
     if damaged:
         raise ValueError("The presets in this workspace are damaged.")

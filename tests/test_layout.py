@@ -9,7 +9,7 @@ from tests.test_controls import WindowCase
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 try:
-    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtCore import QPoint, Qt, QTimer
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QComboBox, QWidget
 except ImportError:
@@ -23,6 +23,233 @@ def dot(html):
     """The colour of the light a status text starts with."""
     found = re.match(r"<span style='color:(#[0-9a-f]{6})'>●</span>", html)
     return found and found.group(1)
+
+
+class SettingsWindowTest(WindowCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch("openface_mixer.settings_panel.Sidebar.SLIDE_MS", 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.w.sidebar._slide.setDuration(0)
+
+    def test_scale_change_reopens_and_snaps_settings(self):
+        from openface_mixer import app, theme
+        window_class = app.MainWindow
+        windows, results = [], []
+        app.save_window(1280, 720, True)
+
+        def finish():
+            w = windows[1]
+            screen, frame = w.screen().availableGeometry(), w.frameGeometry()
+            x = frame.right() + 1
+            if x + w.sidebar.width() > screen.right() + 1:
+                x = frame.left() - w.sidebar.width()
+            x = max(screen.left(), min(x, screen.right() + 1 - w.sidebar.width()))
+            results.append((w.isVisible(), w.sidebar.isVisible(), w.sidebar.pos().x(), x,
+                            w.ui_scale))
+            QApplication.exit(0)
+
+        def make(dev, background):
+            if windows:
+                results.append(windows[0].isVisible())
+            w = window_class(dev, background)
+            windows.append(w)
+            QTimer.singleShot(0 if len(windows) == 1 else 50,
+                              lambda: w.set_ui_scale(1.25) if len(windows) == 1 else finish())
+            return w
+
+        try:
+            with mock.patch.object(app, "MainWindow", make), \
+                    mock.patch.object(app, "tell_running", return_value=False), \
+                    mock.patch.object(app, "listen", return_value=mock.Mock()):
+                app.run(self.app, self.w.dev, False, True)
+            self.assertEqual(len(results), 2)
+            self.assertTrue(results[0])
+            visible, settings_visible, actual_x, expected_x, scale = results[1]
+            self.assertTrue(visible and settings_visible)
+            self.assertEqual(actual_x, expected_x)
+            self.assertEqual(scale, 1.25)
+        finally:
+            if windows:
+                windows[-1].close()
+                windows[-1].deleteLater()
+            app.save_ui_scale(1.0)
+            theme.apply_theme(self.app, 1.0)
+            self.settle()
+
+    def test_settings_snap_after_main_window_is_shown_and_positioned(self):
+        w = self.w
+        w.settings_btn.setChecked(True)
+        original_main = w.pos()
+        self.addCleanup(w.move, original_main)
+        w.hide()
+        w.show()
+        w.move(w.pos() + QPoint(100, 0))
+        self.settle()
+        screen = w.screen().availableGeometry()
+        frame = w.frameGeometry()
+        x = frame.right() + 1
+        if x + w.sidebar.width() > screen.right() + 1:
+            x = frame.left() - w.sidebar.width()
+        x = max(screen.left(), min(x, screen.right() + 1 - w.sidebar.width()))
+        self.assertEqual(w.sidebar.pos().x(), x)
+
+    def test_scale_change_keeps_old_window_visible_until_replacement(self):
+        from openface_mixer import app
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        try:
+            with mock.patch.object(app, "save_ui_scale"), \
+                    mock.patch.object(QApplication, "exit"), \
+                    mock.patch.object(w, "save", wraps=w.save) as save:
+                w.set_ui_scale(1.25)
+                self.assertTrue(w.isVisible())
+                self.assertTrue(w.sidebar.isVisible())
+                w.close()
+                self.assertFalse(w.isVisible())
+                save.assert_called_once()
+        finally:
+            w.switch_to = None
+            w._scale_reopen = False
+            w._scale_prepared = False
+            w.show()
+            w.pace_timers()
+            self.settle()
+
+    def test_double_click_on_the_header_fills_the_display_height_and_back(self):
+        from openface_mixer.settings_panel import SidebarHead
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        bar, screen = w.sidebar.findChild(SidebarHead), w.sidebar.screen().availableGeometry()
+        before = w.sidebar.geometry()
+        QTest.mouseDClick(bar, Qt.LeftButton)
+        self.settle()
+        self.assertEqual(w.sidebar.frameGeometry().height(), screen.height())
+        self.assertEqual(w.sidebar.width(), before.width())
+        self.assertEqual(w.size(), self.w.size())
+        QTest.mouseDClick(bar, Qt.LeftButton)
+        self.settle()
+        self.assertEqual(w.sidebar.size(), before.size())
+
+    def test_settings_dock_frameless_and_undock_on_double_click(self):
+        from openface_mixer.settings_panel import SidebarHead
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        self.assertTrue(w.sidebar.is_docked())
+        self.assertTrue(w.sidebar.windowFlags() & Qt.FramelessWindowHint)
+        self.assertEqual(w.sidebar.geometry().top(), w.frameGeometry().top())
+        QTest.mouseDClick(w.sidebar.findChild(SidebarHead), Qt.LeftButton)
+        self.settle()
+        self.assertFalse(w.sidebar.is_docked())
+        self.assertFalse(w.sidebar.windowFlags() & Qt.FramelessWindowHint)
+        where = w.sidebar.pos()
+        w.move(w.pos() + QPoint(30, 10))
+        self.settle()
+        self.assertEqual(w.sidebar.pos(), where)
+
+    def test_settings_follow_mixer_moves_with_their_current_offset(self):
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        original_main = w.pos()
+        self.addCleanup(w.move, original_main)
+        w.sidebar.move(w.pos() + QPoint(100, 100))
+        self.settle()
+        offset = w.sidebar.pos() - w.pos()
+        for delta in (QPoint(45, 30), QPoint(-20, -20)):
+            w.move(w.pos() + delta)
+            self.settle()
+            self.assertEqual(w.sidebar.pos() - w.pos(), offset)
+
+    def test_reopening_settings_restores_default_position_after_moves(self):
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        original_main = w.pos()
+        self.addCleanup(w.move, original_main)
+        w.settings_btn.setChecked(False)
+        w.move(w.pos() + QPoint(40, 25))
+        self.settle()
+        w.settings_btn.setChecked(True)
+        self.settle()
+        default_position = w.sidebar.pos()
+        w.sidebar.move(default_position + QPoint(-35, 20))
+        self.settle()
+        w.settings_btn.setChecked(False)
+        self.settle()
+        w.settings_btn.setChecked(True)
+        self.settle()
+        self.assertEqual(w.sidebar.pos(), default_position)
+
+    def test_settings_do_not_change_mixer_geometry(self):
+        w = self.w
+        w.settings_btn.setChecked(False)
+        self.settle()
+        window_size = w.size()
+        mixer_size = w.tabs.size()
+        w.settings_btn.setChecked(True)
+        self.settle()
+        self.assertTrue(w.sidebar.isWindow())
+        self.assertTrue(w.sidebar.isVisible())
+        self.assertEqual(w.size(), window_size)
+        self.assertEqual(w.tabs.size(), mixer_size)
+        w.sidebar.close()
+        self.settle()
+        self.assertFalse(w.settings_btn.isChecked())
+        self.assertFalse(w.sidebar.isVisible())
+        self.assertEqual(w.size(), window_size)
+        self.assertEqual(w.tabs.size(), mixer_size)
+        w.settings_btn.setChecked(True)
+        self.settle()
+
+    def test_settings_follow_main_window_visibility(self):
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        w.hide()
+        self.settle()
+        self.assertFalse(w.sidebar.isVisible())
+        self.assertTrue(w.sidebar.is_open())
+        w.show()
+        self.settle()
+        self.assertTrue(w.sidebar.isVisible())
+
+    def test_shortcut_closes_settings_from_its_window(self):
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        w.sidebar.activateWindow()
+        w.sidebar.setFocus()
+        self.settle()
+        QTest.keyClick(w.sidebar, Qt.Key_Comma, Qt.ControlModifier)
+        self.settle()
+        self.assertFalse(w.settings_btn.isChecked())
+        self.assertFalse(w.sidebar.isVisible())
+        w.settings_btn.setChecked(True)
+        self.settle()
+
+    def test_saved_settings_visibility_is_restored(self):
+        from openface_mixer import app
+
+        for opened in (False, True):
+            with self.subTest(opened=opened), mock.patch.object(
+                    app, "load_window", return_value=((1280, 720), opened)):
+                w = app.MainWindow(self.w.dev)
+                try:
+                    w.show()
+                    self.settle()
+                    self.assertEqual(w.settings_btn.isChecked(), opened)
+                    self.assertEqual(w.sidebar.isVisible(), opened)
+                    with mock.patch.object(app, "save_window") as save_window:
+                        w.close()
+                    save_window.assert_called_once_with(w.width(), w.height(), opened)
+                finally:
+                    w.deleteLater()
+                    self.settle()
 
 
 class LightsTest(WindowCase):
@@ -48,19 +275,49 @@ class LightsTest(WindowCase):
         self.assertIn("Check driver", self.poll(hw="wrong-driver").hw_label.text())
         self.assertIn("Connecting", self.poll(hw="starting").hw_label.text())
 
-    def test_engine_and_sink(self):
+    def test_engine_status(self):
         from openface_mixer import theme
         cyan, red = theme.CYAN.name(), theme.RED.name()
         panel = self.poll(hw="active")
         self.assertEqual(dot(panel.eng_label.text()), cyan)
-        self.assertIsNone(dot(panel.sink_label.text()))             # linked: just the words
         panel = self.poll(processing=False, sink_linked=False)
         self.assertEqual(dot(panel.eng_label.text()), red)
-        self.assertEqual(dot(panel.sink_label.text()), red)
         panel = self.poll()                                         # no engine
         self.assertEqual(dot(panel.eng_label.text()), red)
         self.assertEqual(dot(self.w.status.text()), red)
         self.assertIn("Engine stopped", self.w.status.text())
+
+    def test_desktop_audio_hardware_link_status_and_tooltip(self):
+        from openface_mixer import theme
+        st = self.w.st
+        st["desktop_capture"] = [{"ch": 4, "stereo": False}, {"ch": 4, "stereo": True}]
+        st["desktop_playback"] = [4, 6]
+        status = {"pipewire": True, "desktop_play_links": (1, 0),
+                  "desktop_capture_links": (1 << 8, 0, 0, 0, 0, 0)}
+        panel = self.poll(**status)
+        label = panel.desktop_audio_label
+        self.assertEqual(dot(label.text()), theme.RED.name())
+        self.assertIn("2 of 4 linked", label.text())
+        tip = label.toolTip()
+        self.assertIn("Input: A1 1 — Linked", tip)
+        self.assertIn("Input: A1 1/2 — Not linked", tip)
+        self.assertIn("Output: A1 1/2 — Linked", tip)
+        self.assertIn("Output: A1 3/4 — Not linked", tip)
+        status["desktop_play_links"] = (3, 0)
+        status["desktop_capture_links"] = (3 << 8, 0, 0, 0, 0, 0)
+        self.assertEqual(dot(self.poll(**status).desktop_audio_label.text()), theme.CYAN.name())
+        st["desktop_capture"] = [{"ch": 4, "stereo": False, "id": 0},
+                                 {"ch": 4, "stereo": False}]
+        status["desktop_capture_links"] = (1, 0, 0, 0, 0, 0)
+        tip = self.poll(**status).desktop_audio_label.toolTip()
+        self.assertIn("Input: A1 1 (device AES L) — Linked", tip)
+        self.assertIn("Input: A1 1 — Not linked", tip)
+        self.assertEqual(dot(self.poll(**{**status, "pipewire": False})
+                             .desktop_audio_label.text()), theme.RED.name())
+        self.assertIn("Unknown", self.poll().desktop_audio_label.toolTip())
+        st["desktop_capture"] = []
+        st["desktop_playback"] = []
+        self.assertEqual(dot(self.poll(**status).desktop_audio_label.text()), theme.MUTED)
 
     def test_no_ring_and_no_amber_anywhere(self):
         from PySide6.QtWidgets import QLabel
@@ -136,7 +393,8 @@ class FoldTest(WindowCase):
 
     def test_the_title_folds_and_unfolds(self):
         play, out = self.w.row_play, self.w.row_out
-        strip, other = play.strips[0], out.strips[0]
+        strip = play.strips[0]
+        other = next(s for s in out.strips if not s.isHidden())
         before = other.fader.height()
         shown = [w for w in strip.findChildren(QWidget) if w.isVisible()]
         self.click(play.fold_btn)
@@ -393,7 +651,8 @@ class PanelTest(WindowCase):
         self.w.fx_btn.click()
         self.settle()
         unit = self.w.fx_panels[("unit", "")]
-        self.assertEqual([t for t in QApplication.topLevelWidgets() if t.isVisible()], [self.w])
+        self.assertEqual({t for t in QApplication.topLevelWidgets() if t.isVisible()},
+                         {self.w, self.w.sidebar})
         self.assertEqual(self.w.tabs.currentIndex(), 0)             # the mixer is shown
         self.assertFalse(out.folded)                                # and the row unfolded
         self.assertIs(self.order(out)[-1], unit)

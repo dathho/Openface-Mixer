@@ -5,6 +5,10 @@ Openface Mixer supports the RME Digiface USB, Fireface 802 (FireWire and USB), F
 RayDAT (PCIe), and reads
 the RME ARC USB remote.
 
+Openface Mixer controls the interface's hardware mixer. Desktop Audio can optionally expose
+selected output pairs as ports on one virtual Openface playback device in PipeWire, linked
+to the corresponding RME playback channels.
+
 # RME Digiface USB
 
 ## Linux driver
@@ -134,11 +138,8 @@ A sync sends for at most 10 ms of each 20 ms engine tick and carries the rest ov
 full send after a connect (about 3,700 writes on the 802) takes a few seconds while the
 meters and the engine's heartbeat keep running.
 
-The desktop sinks and sources are linked to the unit's own PipeWire nodes,
-`alsa_output.firewire-<GUID>…` (`alsa_input.` for sources), with the GUID from the node's `guid`
-attribute in sysfs (`0x000a35…`), so two RME FireWire units each get their own. The engine takes
-the driver's PCM channels to be in the mixer's channel order (`Device.pcm_channels`), which is
-not confirmed on a unit.
+The virtual Openface playback device links selected channels to this unit's PipeWire playback
+ports, identified by its FireWire GUID.
 
 ## Registers
 
@@ -240,8 +241,8 @@ The output button at the bottom of an input or playback strip selects the hardwa
 submix for that strip and lists the configured sends. Checking a send restores its last known
 level, or starts at −60 dB when no level is known. Output names follow custom channel names;
 mirrored outputs share sends. Selecting a global submix resets the individual selections, while
-solo continues to operate on the global submix. PipeWire desktop sinks are not destinations in
-this selector.
+solo continues to operate on the global submix. Desktop Audio ports are not hardware mixer
+destinations.
 
 Initial startup and preliminary tests with a FireWire UFX have been reported as promising. This is
 not yet full hardware validation; thorough testing on the UFX and UFX III remains pending. Confirm
@@ -402,9 +403,8 @@ channel-setting offsets.
 The hardware mixer has 94 inputs and outputs at single speed: 12 analog, AES L/R, two ADAT
 banks and 64 MADI channels. At double and quad speed each ADAT bank and MADI have fewer
 channels. The [RME manual](https://rme-audio.de/downloads/fface_ufxplus_e.pdf) describes
-12- and 24-channel USB audio alternate settings; only the first 12 are mapped to desktop sinks
-and sources until the host's actual selection can be detected. Playback strips 13–24 require the
-24-channel setting, available through 96 kHz.
+12- and 24-channel USB audio alternate settings. Selected virtual playback channels link to
+the corresponding USB audio ports when available.
 
 Channel blocks have stride `0x30`, with output blocks starting at 94. Input phase/gain/reference
 are offsets `0x07`/`0x08`/`0x09`; output phase/reference are `0x07`/`0x08`. Output faders start
@@ -575,8 +575,7 @@ or `HDSPe` and short name `RME RayDAT_<serial>`.
 With two cards of one model in the computer the first is used, until another is picked in the
 settings panel (the choice only shows when there are several). The choice is the card's full
 short name, serial included: it is saved with the mix and handed to the engine as a string in
-the command slots (`dev_cmd`), and the engine opens that card and links the desktop sinks and
-sources to the PipeWire nodes with that card name. If the named card is gone, the first one is used again.
+the command slots (`dev_cmd`). Selected Desktop Audio ports link to the card's playback nodes.
 Each model still has one mix and one engine: the second card is mixed instead of the first, not
 beside it. Two cards whose names carry no serial can't be told apart.
 
@@ -662,13 +661,10 @@ Mixer.
 The mixer, the meters and Openface Mixer use the card's own channel numbers: 0/1 AES, 2/3
 S/PDIF, then ADAT 1–4 from 4 up (8 channels per port at single speed, 4 at double, 2 at quad,
 packed together). ALSA's PCM channels are ordered differently (ADAT first, then AES and
-S/PDIF), so PipeWire's `playback_AUX0/1`, which the playback sink feeds, are ADAT 1 channels
-1/2. The engine finds that PipeWire node by its ALSA card name (`alsa.card_name`), since PCI
-node names only carry the slot. A desktop sink or source on other channels is linked through
-the same table (`RayDAT.pcm_channels` in `openface_mixer/hdspe.py`): on AES 1/2, for example,
-`playback_AUX32/33` at single speed. The AIO's PCM order is analog, AES, S/PDIF, ADAT, then the
-phones (playback only, `AIO.pcm_channels`); the AI4S/AO4S channels come after those in the
-drivers' maps and get no desktop sinks or sources for now.
+S/PDIF), so its first playback pair maps to ADAT 1 channels 1/2. Historical desktop-port code
+used the card name and `RayDAT.pcm_channels` table to match those channels. The AIO's PCM order
+is analog, AES, S/PDIF, ADAT, then the phones (playback only, `AIO.pcm_channels`); the AI4S/AO4S
+channels come after those in the drivers' maps.
 
 ## Meters and status
 

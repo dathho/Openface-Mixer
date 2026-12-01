@@ -20,8 +20,10 @@ ENGINE_STUBS = dict(status=lambda self: None, outdated=lambda self: False,
                     attach=lambda self: False, read_peaks=lambda self: (None,) * 6,
                     write_matrix=lambda self, gains, out: None,
                     write_device=lambda self, block: None,
-                    start=lambda self: (True, "stub"), stop=lambda self: None,
-                    enable=lambda self: None)       # a test must never enable a real unit
+                    write_capture_gain=lambda self, slot, gain: None,
+                    exit_when_idle=lambda self, enabled: None,
+                    set_login_start=lambda self, enabled: None,
+                    start=lambda self: (True, "stub"), stop=lambda self: None)
 WINDOW_STUBS = dict(poll_hw=lambda self: None, poll_profile=lambda self: None,
                     poll_pw_clock=lambda self: None, ensure_engine=lambda self: None)
 
@@ -33,7 +35,7 @@ class WindowCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from openface_mixer import app, arc, config, engine, remote_link, theme
+        from openface_mixer import app, arc, config, engine, theme
         from openface_mixer.devices import DEVICES
         cls.app = QApplication.instance() or QApplication([])
         theme.apply_theme(cls.app, 1.0)
@@ -42,7 +44,6 @@ class WindowCase(unittest.TestCase):
         home = Path(tmp.name)
         for patch in (mock.patch.object(config, "CONFIG_DIR", home / "config"),
                       mock.patch.object(config, "UI_FILE", home / "config" / "ui.json"),
-                      mock.patch.object(remote_link, "AUTOSTART_DIR", home / "autostart"),
                       mock.patch.object(arc, "find_port", lambda: None),
                       mock.patch.multiple(engine.Engine, **ENGINE_STUBS),
                       mock.patch.multiple(app.MainWindow, **WINDOW_STUBS)):
@@ -234,7 +235,7 @@ class TypeLevelTest(WindowCase):
         self.assertEqual([sends[c][self.w.st["selected"]][0] for c in s.channels], [-9.0, -9.0])
 
     def test_output_fader(self):
-        s = self.w.row_out.strips[0]
+        s = next(s for s in self.w.row_out.strips if not s.isHidden())
         self.open_editor(s)
         self.type_into(s, "-15")
         self.assertEqual(self.w.st["out"][s.pair]["gain"], -15.0)

@@ -135,6 +135,40 @@ class WheelTest(WindowCase):
         QApplication.sendEvent(fader, e)
         self.assertAlmostEqual(fader.db(), -11.0)
 
+    def test_settings_parameters_ignore_wheel_even_when_focused(self):
+        combo = self.w.settings.scale_combo
+        previous_index = combo.currentIndex()
+        combo.setCurrentIndex(0)
+        combo.setFocus()
+        pos = QPointF(combo.rect().center())
+        event = QWheelEvent(pos, combo.mapToGlobal(pos), QPoint(), QPoint(0, 120), Qt.NoButton,
+                            Qt.NoModifier, Qt.NoScrollPhase, True)
+        QApplication.sendEvent(combo, event)
+        self.assertEqual(combo.currentIndex(), 0)
+        combo.setCurrentIndex(previous_index)
+
+        port = self.w.remote_panel.port
+        previous_port = port.value()
+        port.setValue(port.minimum() + 1)
+        port.setFocus()
+        pos = QPointF(port.rect().center())
+        event = QWheelEvent(pos, port.mapToGlobal(pos), QPoint(), QPoint(0, 120), Qt.NoButton,
+                            Qt.NoModifier, Qt.NoScrollPhase, True)
+        QApplication.sendEvent(port, event)
+        self.assertEqual(port.value(), port.minimum() + 1)
+        port.setValue(previous_port)
+
+        amount = self.w.control.amounts["recall_db"]
+        previous_amount = amount.value()
+        amount.setValue(-20)
+        amount.setFocus()
+        pos = QPointF(amount.rect().center())
+        event = QWheelEvent(pos, amount.mapToGlobal(pos), QPoint(), QPoint(0, 120), Qt.NoButton,
+                            Qt.NoModifier, Qt.NoScrollPhase, True)
+        QApplication.sendEvent(amount, event)
+        self.assertEqual(amount.value(), -20)
+        amount.setValue(previous_amount)
+
 
 class TypeLevelTest(WindowCase):
     def setUp(self):

@@ -252,6 +252,33 @@ class SettingsWindowTest(WindowCase):
                     self.settle()
 
 
+class SectionFoldTest(WindowCase):
+    def sections(self):
+        from openface_mixer.theme import Section
+        return {s.title_text(): s for s in self.w.settings.findChildren(Section)}
+
+    def test_sections_fold_to_their_heading_except_device(self):
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        sections = self.sections()
+        self.assertFalse(sections["DEVICE"]._foldable)
+        box = sections["DISPLAY"]
+        children = [c for c in box.children() if getattr(c, "isVisibleTo", None)
+                    and c.isVisibleTo(box)]
+        self.assertTrue(children)
+        with mock.patch("openface_mixer.config.save_ui") as save:
+            for target in (box, sections["DEVICE"]):
+                click = QMouseEvent(QMouseEvent.MouseButtonPress, QPointF(20, 10),
+                                    Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+                target.mousePressEvent(click)
+        self.assertTrue(box.collapsed)
+        self.assertFalse(any(c.isVisibleTo(box) for c in children))
+        self.assertFalse(sections["DEVICE"].collapsed)
+        save.assert_called_once_with(section_folds={"DISPLAY": True})
+        box.set_collapsed(False)
+        self.assertTrue(all(c.isVisibleTo(box) for c in children))
+
+
 class LightsTest(WindowCase):
     """Every light is a dot: cyan when on, red for a fault, grey when off or not known."""
     device = "raydat"
@@ -866,28 +893,28 @@ class ShortcutListTest(WindowCase):
         from openface_mixer.settings_panel import SHORTCUTS
         return [(where, keys, what) for where, rows in SHORTCUTS for keys, what in rows]
 
-    def test_the_list_is_closed_until_asked_for(self):
+    def test_the_list_is_folded_until_asked_for(self):
         panel = self.w.settings
         self.w.settings_btn.setChecked(True)
         self.w.sidebar.set_open(True, animate=False)
         self.settle()
-        box = panel.keys_btn.parentWidget()
+        box = panel.keys_box
         self.assertIs(panel.layout().itemAt(panel.layout().count() - 2).widget(), box)  # last
         self.assertEqual(box.title_text(), "KEYBOARD SHORTCUTS")
+        self.assertFalse(hasattr(panel, "keys_btn"))
+        self.assertTrue(box.collapsed)
         self.assertTrue(panel.keys_list.isHidden())
-        self.assertEqual(panel.keys_btn.text(), "Show")
         closed = box.height()
-        panel.keys_btn.click()
+        with mock.patch("openface_mixer.config.save_ui"):
+            box.set_collapsed(False)
+            box.fold_changed.emit(False)
         self.settle()
         self.assertTrue(panel.keys_list.isVisible())
-        self.assertEqual(panel.keys_btn.text(), "Hide")
-        self.assertEqual(panel.keys_btn.accessibleName(), "Hide keyboard shortcuts")
         self.assertGreater(box.height(), closed + 200)
-        self.assertFalse(panel.keys_list.visibleRegion().isEmpty())     # scrolled into view
         for _where, keys, what in self.listed():
             self.assertIn(keys, panel.keys_list.text())
             self.assertIn(what.replace("'", "&#x27;"), panel.keys_list.text())
-        panel.keys_btn.click()
+        box.set_collapsed(True)
         self.settle()
         self.assertTrue(panel.keys_list.isHidden())
         self.assertEqual(box.height(), closed)

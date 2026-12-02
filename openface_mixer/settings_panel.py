@@ -299,7 +299,7 @@ class Sidebar(QFrame):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         lay.addWidget(scroll, 1)
         # the shortcut list opens at the very bottom: scroll down to it once it is laid out
-        panel.keys_btn.clicked.connect(lambda: QTimer.singleShot(
+        panel.keys_box.fold_changed.connect(lambda folded: not folded and QTimer.singleShot(
             0, lambda: scroll.ensureWidgetVisible(panel.keys_list, 0, px(8))))
         self._open = True
 
@@ -456,7 +456,7 @@ class SettingsPanel(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        box = Section("DEVICE")
+        box = Section("DEVICE", collapsible=False)
         bl = QVBoxLayout(box)
         self.device = DeviceBox()
         for d in DEVICES.values():
@@ -898,14 +898,10 @@ class SettingsPanel(QWidget):
         self._run_update_step("check")      # what this channel has
 
     def _build_shortcuts(self, lay):
-        """The keyboard shortcuts in one place. The list is long, so it is closed until asked
-        for."""
-        box = Section("KEYBOARD SHORTCUTS")
+        """The keyboard shortcuts in one place. The list is long, so the section starts
+        folded."""
+        box = self.keys_box = Section("KEYBOARD SHORTCUTS", folded=True)
         bl = QVBoxLayout(box)
-        self.keys_btn = QPushButton("Show")
-        self.keys_btn.setAccessibleName("Show keyboard shortcuts")
-        self.keys_btn.clicked.connect(self._toggle_shortcuts)
-        bl.addWidget(self.keys_btn)
         rows = ""
         for where, keys in SHORTCUTS:
             if (where.startswith("Effects") and self.dev.fx is None
@@ -920,14 +916,7 @@ class SettingsPanel(QWidget):
         self.keys_list = QLabel(f"<table cellspacing='0' cellpadding='{px(1)}'>{rows}</table>")
         self.keys_list.setWordWrap(True)
         bl.addWidget(self.keys_list)
-        self.keys_list.hide()
         lay.addWidget(box)
-
-    def _toggle_shortcuts(self):
-        show = self.keys_list.isHidden()
-        self.keys_list.setVisible(show)
-        self.keys_btn.setText("Hide" if show else "Show")
-        self.keys_btn.setAccessibleName(f"{self.keys_btn.text()} keyboard shortcuts")
 
     def _waiting(self):
         """An update the last check found: new changes, or another branch to switch to."""

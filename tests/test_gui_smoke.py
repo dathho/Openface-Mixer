@@ -48,10 +48,10 @@ def exercise(app, w, check):
         w.settings_btn.click()
         pump(app)
         check(w.sidebar.is_open() == want_open, f"sidebar open is not {want_open}")
-    w.settings.keys_btn.click()                     # the shortcut list at its bottom
+    w.settings.keys_box.set_collapsed(False)        # the shortcut list at its bottom
     pump(app)
     check(w.settings.keys_list.isVisible(), "the shortcut list did not open")
-    w.settings.keys_btn.click()
+    w.settings.keys_box.set_collapsed(True)
     pump(app)
     # a hidden window stops polling for itself and starts again when it is shown
     polls = (w._meter_timer, w._hw_timer, w._profile_timer)

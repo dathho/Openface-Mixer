@@ -9,12 +9,13 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QGridLayout, QLabel, QMenu, QPushButton,
+    QDoubleSpinBox, QGridLayout, QLabel, QMenu, QPushButton,
 )
 
 from . import arc
 from .control_room import MAX_PHONES, NO_PAIR, control_room, has_speaker_b
 from .model import FADER_MAX_DB, FADER_MIN_DB, NEG_INF, parse_db
+from .settings_panel import ClickOnlyComboBox
 from .theme import Section, key_label, px
 
 SWITCHES = (("dim", "Dim"), ("mono", "Mono"), ("speaker_b", "Speaker B"),
@@ -130,7 +131,7 @@ class Amount(QDoubleSpinBox):
         return self.value() if db in (None, NEG_INF) else db
 
 
-class Several(QComboBox):
+class Several(ClickOnlyComboBox):
     """A list to tick several output pairs in. It looks like the lists that take one: closed,
     it shows what is chosen; open, it is a menu, filled by fill(menu) each time."""
 
@@ -144,7 +145,7 @@ class Several(QComboBox):
         self.menu.popup(self.mapToGlobal(self.rect().bottomLeft()))
 
 
-class KeyBox(QComboBox):
+class KeyBox(ClickOnlyComboBox):
     """An ARC key's action. The wheel scrolls the settings past the fifteen of them and never
     changes one."""
 
@@ -202,7 +203,7 @@ class ControlRoomPanel(Section):
         for r, (key, text, kind) in enumerate(self.ROWS, start=2):
             g.addWidget(key_label(text), r, 0)
             if kind == "one":
-                w = self.combos[key] = QComboBox()
+                w = self.combos[key] = ClickOnlyComboBox()
                 w.activated.connect(lambda _i, k=key: self._assign(k))
             elif kind == "several":
                 w = self.choices[key] = Several(lambda menu, k=key: self.fill_menu(k, menu))

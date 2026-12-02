@@ -13,12 +13,12 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QHostAddress, QUdpSocket
-from PySide6.QtWidgets import QCheckBox, QGridLayout, QLabel, QLineEdit, QSpinBox
+from PySide6.QtWidgets import QCheckBox, QGridLayout, QLabel, QLineEdit
 
 from . import osc_remote, tray
 from .config import load_ui, save_ui
 from .osc_remote import remote_settings  # noqa: F401  (MainWindow imports it from here)
-from .settings_panel import CYAN, OFF, RED, WideList, light
+from .settings_panel import CYAN, OFF, RED, ClickOnlySpinBox, WideList, light
 from .theme import Section, key_label
 
 CLIENT_TIMEOUT_S = 60
@@ -243,7 +243,7 @@ class RemotePanel(Section):
         self.enabled.toggled.connect(self._edit)
         g.addWidget(self.enabled, 0, 0, 1, 2)
         g.addWidget(key_label("UDP port"), 1, 0)
-        self.port = QSpinBox()
+        self.port = ClickOnlySpinBox()
         self.port.setRange(osc_remote.PORTS["port"][0], osc_remote.PORTS["port"][-1])
         self.port.setValue(r["port"])
         self.port.editingFinished.connect(self._edit)
@@ -257,7 +257,7 @@ class RemotePanel(Section):
         self.host.editingFinished.connect(self._edit)
         g.addWidget(self.host, 2, 1)
         g.addWidget(key_label("Port out"), 3, 0)
-        self.out_port = QSpinBox()
+        self.out_port = ClickOnlySpinBox()
         self.out_port.setRange(osc_remote.PORTS["out_port"][0], osc_remote.PORTS["out_port"][-1])
         self.out_port.setValue(r["out_port"])
         self.out_port.editingFinished.connect(self._edit)

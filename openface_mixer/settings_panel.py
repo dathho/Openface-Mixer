@@ -7,7 +7,7 @@ from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRect, Qt, 
 from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QMessageBox,
-    QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import hdspe, sinks, theme, updater
@@ -271,6 +271,7 @@ class Sidebar(QFrame):
         self.setMinimumWidth(0)
         self.resize(self.full_width, self.height())
         self._docked = True
+        self._shown_once = False   # map at full width before allowing slide animations
         self._slide = QPropertyAnimation(self, b"geometry", self)
         self._slide.setDuration(self.SLIDE_MS)
         self._slide.setEasingCurve(QEasingCurve.OutCubic)
@@ -299,7 +300,7 @@ class Sidebar(QFrame):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         lay.addWidget(scroll, 1)
         # the shortcut list opens at the very bottom: scroll down to it once it is laid out
-        panel.keys_btn.clicked.connect(lambda: QTimer.singleShot(
+        panel.keys_box.fold_changed.connect(lambda folded: not folded and QTimer.singleShot(
             0, lambda: scroll.ensureWidgetVisible(panel.keys_list, 0, px(8))))
         self._open = True
 
@@ -340,10 +341,15 @@ class Sidebar(QFrame):
         self.show()
         screen = self.screen().availableGeometry()
         self.move(x, screen.top())      # x() and y() are the frame's, so move(), not setGeometry()
-        self.resize(self.full_width, screen.height())
+        frame_height = self.frameGeometry().height() - self.height()
+        if frame_height <= 0:
+            # The window manager may not have supplied this window's frame yet.
+            parent = self.parentWidget()
+            frame_height = max(0, parent.frameGeometry().height() - parent.height())
+        self.resize(self.full_width, max(1, screen.height() - frame_height))
         extra = self.frameGeometry().height() - screen.height()     # the title bar and borders
         if extra > 0:
-            self.resize(self.full_width, screen.height() - extra)
+            self.resize(self.full_width, self.height() - extra)
 
     def changeEvent(self, e):
         super().changeEvent(e)
@@ -367,6 +373,8 @@ class Sidebar(QFrame):
 
     def show_next_to_parent(self, animate=True):
         rect = self.dock_rect()
+        animate = animate and self._shown_once
+        self._shown_once = True
         if not self._docked or not self.windowFlags() & Qt.FramelessWindowHint:
             self._docked = True
             self._set_flags(Qt.Tool | Qt.FramelessWindowHint)
@@ -389,12 +397,23 @@ class Sidebar(QFrame):
         super().closeEvent(event)
 
 
-class WideList(QComboBox):
-    """A box whose open list is as wide as its longest entry, however narrow the box is. The
-    wheel scrolls the settings past it and never changes it (as ChannelBox)."""
+class ClickOnlyComboBox(QComboBox):
+    """A settings list changes only when its popup is clicked."""
 
     def wheelEvent(self, e):
         e.ignore()
+
+
+class ClickOnlySpinBox(QSpinBox):
+    """A settings value changes only by clicking its arrows or typing."""
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
+class WideList(ClickOnlyComboBox):
+    """A box whose open list is as wide as its longest entry, however narrow the box is. The
+    wheel scrolls the settings past it and never changes it (as ChannelBox)."""
 
     def showPopup(self):
         # the entries' own width, plus the tick column and the list's padding and frame
@@ -419,12 +438,9 @@ class DeviceBox(WideList):
             self.setItemText(i, DEVICES[self.itemData(i)].name)
 
 
-class ChannelBox(QComboBox):
+class ChannelBox(ClickOnlyComboBox):
     """What updates follow. The wheel scrolls the settings past it and never changes it, so
     nobody lands on the testers' channel by scrolling."""
-
-    def wheelEvent(self, e):
-        e.ignore()
 
 
 class SettingsPanel(QWidget):
@@ -456,7 +472,7 @@ class SettingsPanel(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        box = Section("DEVICE")
+        box = Section("DEVICE", collapsible=False)
         bl = QVBoxLayout(box)
         self.device = DeviceBox()
         for d in DEVICES.values():
@@ -464,7 +480,7 @@ class SettingsPanel(QWidget):
         self.device.setCurrentIndex(self.device.findData(dev.key))
         self.device.activated.connect(lambda i: self.device_selected.emit(self.device.itemData(i)))
         bl.addWidget(self.device)
-        self.card_combo = QComboBox()    # shown while there are several cards of an HDSPe model
+        self.card_combo = ClickOnlyComboBox()  # shown while there are several HDSPe cards
         self.card_combo.setToolTip("Which of these cards to mix")
         self.card_combo.activated.connect(self._card_chosen)
         self.card_combo.hide()
@@ -673,7 +689,7 @@ class SettingsPanel(QWidget):
         self.layout().insertWidget(self._control_room_at, section)
 
     def add_before_updates(self, section):
-        """A section of the main window's (the network remote), just above Updates."""
+        """A section of the main window, just above Updates."""
         self.layout().insertWidget(self.layout().indexOf(self._updates_box), section)
 
     def _build_ui_scale(self, lay, scale):
@@ -681,7 +697,7 @@ class SettingsPanel(QWidget):
         disp = Section("DISPLAY")
         dl = QGridLayout(disp)
         dl.addWidget(key_label("UI scale"), 0, 0)
-        self.scale_combo = QComboBox()
+        self.scale_combo = ClickOnlyComboBox()
         for s in UI_SCALES:
             self.scale_combo.addItem(f"{s * 100:g}%", s)
         if all(abs(scale - s) > 1e-6 for s in UI_SCALES):
@@ -759,7 +775,7 @@ class SettingsPanel(QWidget):
 
     def _meter_combo(self, grid, row, label, tip, values, current, text, key):
         grid.addWidget(key_label(label), row, 0)
-        combo = QComboBox()
+        combo = ClickOnlyComboBox()
         for v in values if current in values else sorted((*values, current)):
             combo.addItem(text(v), v)
         combo.setCurrentIndex(combo.findData(current))
@@ -898,14 +914,10 @@ class SettingsPanel(QWidget):
         self._run_update_step("check")      # what this channel has
 
     def _build_shortcuts(self, lay):
-        """The keyboard shortcuts in one place. The list is long, so it is closed until asked
-        for."""
-        box = Section("KEYBOARD SHORTCUTS")
+        """The keyboard shortcuts in one place. The list is long, so the section starts
+        folded."""
+        box = self.keys_box = Section("KEYBOARD SHORTCUTS", folded=True)
         bl = QVBoxLayout(box)
-        self.keys_btn = QPushButton("Show")
-        self.keys_btn.setAccessibleName("Show keyboard shortcuts")
-        self.keys_btn.clicked.connect(self._toggle_shortcuts)
-        bl.addWidget(self.keys_btn)
         rows = ""
         for where, keys in SHORTCUTS:
             if (where.startswith("Effects") and self.dev.fx is None
@@ -920,14 +932,7 @@ class SettingsPanel(QWidget):
         self.keys_list = QLabel(f"<table cellspacing='0' cellpadding='{px(1)}'>{rows}</table>")
         self.keys_list.setWordWrap(True)
         bl.addWidget(self.keys_list)
-        self.keys_list.hide()
         lay.addWidget(box)
-
-    def _toggle_shortcuts(self):
-        show = self.keys_list.isHidden()
-        self.keys_list.setVisible(show)
-        self.keys_btn.setText("Hide" if show else "Show")
-        self.keys_btn.setAccessibleName(f"{self.keys_btn.text()} keyboard shortcuts")
 
     def _waiting(self):
         """An update the last check found: new changes, or another branch to switch to."""
@@ -1023,7 +1028,7 @@ class SettingsPanel(QWidget):
         clock = Section("CLOCK")
         cl = QGridLayout(clock)
         cl.addWidget(key_label("Clock source"), 0, 0)
-        self.sync_src = QComboBox()
+        self.sync_src = ClickOnlyComboBox()
         self.sync_src.activated.connect(lambda i: self._write("Sync Source", i))
         cl.addWidget(self.sync_src, 0, 1)
         self.cur_src = SyncLight(self.sync_src)    # lit while the device runs from that source
@@ -1044,7 +1049,7 @@ class SettingsPanel(QWidget):
             pl.addWidget(lbl, 0, c)
         self.port_widgets = []
         for i in range(4):
-            fmt, led, rate, out = QLabel("—"), Led(), QLabel("—"), QComboBox()
+            fmt, led, rate, out = QLabel("—"), Led(), QLabel("—"), ClickOnlyComboBox()
             out.addItems(["ADAT", "S/PDIF"])
             out.setToolTip(f"Output {i + 1} format")
             out.activated.connect(lambda v, n=i + 1: self._write(f"Output {n} Format", v))
@@ -1066,7 +1071,7 @@ class SettingsPanel(QWidget):
                     "while PipeWire plays." if self.dev.family == "hdspe" else
                     " The interface follows it.") + (
             " With an external clock, choose the rate the clock runs at.")
-        self.pw_rate, self.pw_quantum = QComboBox(), QComboBox()
+        self.pw_rate, self.pw_quantum = ClickOnlyComboBox(), ClickOnlyComboBox()
         self._pw_values = {}
         r = grid.rowCount()
         for i, (label, combo, key, text) in enumerate((
@@ -1142,7 +1147,7 @@ class SettingsPanel(QWidget):
         AES/S/PDIF/optical options, from st["hw"]. Over FireWire the clock is the unit's own
         until a setting is changed here; the options can't be read from the unit."""
         hw, proto = self.st["hw"], self.dev.proto
-        self.ff_clock = QComboBox()
+        self.ff_clock = ClickOnlyComboBox()
         for key, label, _ in proto.CLOCK_SOURCES:
             self.ff_clock.addItem(label, key)
         self.ff_clock.activated.connect(
@@ -1156,7 +1161,7 @@ class SettingsPanel(QWidget):
         rows = (getattr(proto, "FIREWIRE_OPTION_ROWS", proto.OPTION_ROWS)
                 if self.dev.bus == "FireWire" else proto.OPTION_ROWS)
         for r, (label, key, items) in enumerate(rows):
-            combo = QComboBox()
+            combo = ClickOnlyComboBox()
             for text, value in items:
                 combo.addItem(text, value)
             combo.setCurrentIndex(max(0, combo.findData(hw[key])))
@@ -1278,7 +1283,7 @@ class SettingsPanel(QWidget):
         self.refresh_fw_settings()
 
     def _ff800_combo(self, key, items):
-        combo = QComboBox()
+        combo = ClickOnlyComboBox()
         for text, value in items:
             combo.addItem(text, value)
         combo.activated.connect(lambda i: self._set_hw(key, combo.itemData(i)))
@@ -1316,7 +1321,7 @@ class SettingsPanel(QWidget):
         model = self.dev.model
         combos = {}
         for role in hdspe.COMBOS:
-            combo = QComboBox()
+            combo = ClickOnlyComboBox()
             combo.activated.connect(lambda i, r=role: self._write_role(r, i))
             combos[role] = combo
         self.rd_combos = combos

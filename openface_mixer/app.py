@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QProcess, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut,
 )
@@ -208,6 +208,7 @@ class MainWindow(QMainWindow):
         self._talkback_pressed = None     # (time, was it switched on by this press)
         root.addLayout(body, 1)
         self.sidebar = Sidebar(self.settings, self)
+        self._initial_settings_rect = None  # pending window-manager placement
         self.sidebar.closed.connect(lambda: self.settings_btn.setChecked(False))
         self.settings_btn.toggled.connect(self.sidebar.set_open)
         self.setCentralWidget(central)
@@ -437,6 +438,7 @@ class MainWindow(QMainWindow):
         super().showEvent(e)
         if self.sidebar.is_open() and not self.sidebar.isVisible():
             self.sidebar.show_next_to_parent()
+            self._initial_settings_rect = self.sidebar.geometry()
             QTimer.singleShot(0, self, self._snap_settings_after_show)
         if not self._shown:
             self._shown = True
@@ -453,9 +455,22 @@ class MainWindow(QMainWindow):
     def _snap_settings_after_show(self):
         if self.isVisible() and self.sidebar.is_open() and self.sidebar.isVisible():
             self.sidebar.show_next_to_parent()
+            if self._initial_settings_rect is not None:
+                self._initial_settings_rect = self.sidebar.geometry()
+
+    def event(self, e):
+        handled = super().event(e)
+        if (e.type() == QEvent.WindowActivate and hasattr(self, "sidebar")
+                and self._initial_settings_rect is not None):
+            if (self.sidebar.isVisible() and self.sidebar.is_docked()
+                    and self.sidebar.geometry() == self._initial_settings_rect):
+                self.sidebar.setGeometry(self.sidebar.dock_rect())
+                self._initial_settings_rect = self.sidebar.geometry()
+        return handled
 
     def hideEvent(self, e):
         super().hideEvent(e)
+        self._initial_settings_rect = None
         self.sidebar.hide()
         self._shown = False
         self.pace_timers()
@@ -502,7 +517,11 @@ class MainWindow(QMainWindow):
     def moveEvent(self, e):
         super().moveEvent(e)
         if hasattr(self, "sidebar") and self.sidebar.isVisible() and self.sidebar.is_docked():
-            self.sidebar.move(self.sidebar.pos() + e.pos() - e.oldPos())
+            if self.sidebar.geometry() == self._initial_settings_rect:
+                self.sidebar.setGeometry(self.sidebar.dock_rect())
+            else:
+                self.sidebar.move(self.sidebar.pos() + e.pos() - e.oldPos())
+            self._initial_settings_rect = None
 
     def fit_top_bar(self, window_width=None):
         """Drop the top bar's less important parts, one step at a time, until it fits the

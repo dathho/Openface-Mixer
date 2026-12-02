@@ -30,9 +30,9 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 - **UI scale:** the settings panel scales the whole window from 80% to 200%, on top of the
   desktop's display scale. The window is laid out larger or smaller (not rasterised and
   stretched), so it stays sharp at every scale, and the change applies right away. The Settings
-  panel is a frameless slide-out flush with the mixer (it follows the mixer and stays aligned
-  after a scale change). Double-click its header to make it a separate, display-height window;
-  double-click again to dock it.
+  panel is a frameless slide-out flush with the mixer (it opens at full width the first time,
+  follows the mixer and stays aligned after a scale change). Double-click its header to make it
+  a separate, display-height window; double-click again to dock it.
 - **Fader groups:** 4 groups that move together relatively. Hold Shift to move one fader alone.
 - **Mute and solo groups like TotalMix:** 4 of each, switched with **MUTE 1–4** and **SOLO 1–4**
   at the end of the Hardware Inputs title. A mute group mutes its channels in the submix they

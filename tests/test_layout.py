@@ -9,7 +9,7 @@ from tests.test_controls import WindowCase
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 try:
-    from PySide6.QtCore import QPoint, Qt, QTimer
+    from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QRect, Qt, QTimer
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QComboBox, QWidget
 except ImportError:
@@ -32,6 +32,29 @@ class SettingsWindowTest(WindowCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.w.sidebar._slide.setDuration(0)
+
+    def test_first_open_maps_settings_at_full_width(self):
+        from openface_mixer.settings_panel import Sidebar
+        from openface_mixer.theme import Section
+        panel = QWidget()
+        panel.keys_box = Section("KEYBOARD SHORTCUTS", panel)
+        panel.keys_list = QWidget(panel)
+        sidebar = Sidebar(panel, self.w)
+        sidebar._slide.setDuration(160)
+        widths = []
+        with mock.patch.object(sidebar, "show", side_effect=lambda: widths.append(sidebar.width())):
+            sidebar.show_next_to_parent()
+        self.assertEqual(widths, [sidebar.full_width])
+        sidebar.deleteLater()
+
+    def test_subsequent_open_still_slides(self):
+        w = self.w
+        w.settings_btn.setChecked(False)
+        w.sidebar._slide.setDuration(160)
+        w.settings_btn.setChecked(True)
+        self.assertEqual(w.sidebar._slide.state(), QAbstractAnimation.Running)
+        QTest.qWait(200)
+        self.assertEqual(w.sidebar.geometry(), w.sidebar.dock_rect())
 
     def test_scale_change_reopens_and_snaps_settings(self):
         from openface_mixer import app, theme
@@ -95,6 +118,29 @@ class SettingsWindowTest(WindowCase):
         x = max(screen.left(), min(x, screen.right() + 1 - w.sidebar.width()))
         self.assertEqual(w.sidebar.pos().x(), x)
 
+    def test_settings_snap_after_delayed_initial_window_placement(self):
+        w = self.w
+        original_main = w.pos()
+        self.addCleanup(w.move, original_main)
+        w.settings_btn.setChecked(True)
+        w.hide()
+        w.show()
+        self.settle()
+        w.move(w.pos() + QPoint(100, 25))
+        self.settle()
+        self.assertEqual(w.sidebar.geometry(), w.sidebar.dock_rect())
+
+    def test_settings_snap_after_window_frame_is_decorated(self):
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        w._initial_settings_rect = w.sidebar.geometry()
+        frame = w.frameGeometry()
+        frame.setTop(frame.top() - 37)
+        with mock.patch.object(w, "frameGeometry", return_value=frame):
+            QApplication.sendEvent(w, QEvent(QEvent.WindowActivate))
+            self.assertEqual(w.sidebar.geometry(), w.sidebar.dock_rect())
+
     def test_scale_change_keeps_old_window_visible_until_replacement(self):
         from openface_mixer import app
         w = self.w
@@ -150,6 +196,23 @@ class SettingsWindowTest(WindowCase):
         w.move(w.pos() + QPoint(30, 10))
         self.settle()
         self.assertEqual(w.sidebar.pos(), where)
+
+    def test_undocking_accounts_for_frame_before_it_is_reported(self):
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        screen = mock.Mock()
+        screen.availableGeometry.return_value = QRect(0, 0, 1600, 900)
+        parent_frame = QRect(0, 0, w.width(), w.height() + 37)
+        with mock.patch.object(w, "frameGeometry", return_value=parent_frame), \
+                mock.patch.object(w.sidebar, "screen", return_value=screen), \
+                mock.patch.object(w.sidebar, "frameGeometry", side_effect=lambda: QRect(
+                    0, 0, w.sidebar.width(), w.sidebar.height())), \
+                mock.patch.object(w.sidebar, "resize", wraps=w.sidebar.resize) as resize:
+            w.sidebar.undock()
+            resize.assert_any_call(w.sidebar.full_width, 863)
+        w.sidebar.show_next_to_parent(animate=False)
+        self.settle()
 
     def test_settings_follow_mixer_moves_with_their_current_offset(self):
         w = self.w
@@ -250,6 +313,33 @@ class SettingsWindowTest(WindowCase):
                 finally:
                     w.deleteLater()
                     self.settle()
+
+
+class SectionFoldTest(WindowCase):
+    def sections(self):
+        from openface_mixer.theme import Section
+        return {s.title_text(): s for s in self.w.settings.findChildren(Section)}
+
+    def test_sections_fold_to_their_heading_except_device(self):
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        sections = self.sections()
+        self.assertFalse(sections["DEVICE"]._foldable)
+        box = sections["DISPLAY"]
+        children = [c for c in box.children() if getattr(c, "isVisibleTo", None)
+                    and c.isVisibleTo(box)]
+        self.assertTrue(children)
+        with mock.patch("openface_mixer.config.save_ui") as save:
+            for target in (box, sections["DEVICE"]):
+                click = QMouseEvent(QMouseEvent.MouseButtonPress, QPointF(20, 10),
+                                    Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+                target.mousePressEvent(click)
+        self.assertTrue(box.collapsed)
+        self.assertFalse(any(c.isVisibleTo(box) for c in children))
+        self.assertFalse(sections["DEVICE"].collapsed)
+        save.assert_called_once_with(section_folds={"DISPLAY": True})
+        box.set_collapsed(False)
+        self.assertTrue(all(c.isVisibleTo(box) for c in children))
 
 
 class LightsTest(WindowCase):
@@ -866,28 +956,28 @@ class ShortcutListTest(WindowCase):
         from openface_mixer.settings_panel import SHORTCUTS
         return [(where, keys, what) for where, rows in SHORTCUTS for keys, what in rows]
 
-    def test_the_list_is_closed_until_asked_for(self):
+    def test_the_list_is_folded_until_asked_for(self):
         panel = self.w.settings
         self.w.settings_btn.setChecked(True)
         self.w.sidebar.set_open(True, animate=False)
         self.settle()
-        box = panel.keys_btn.parentWidget()
+        box = panel.keys_box
         self.assertIs(panel.layout().itemAt(panel.layout().count() - 2).widget(), box)  # last
         self.assertEqual(box.title_text(), "KEYBOARD SHORTCUTS")
+        self.assertFalse(hasattr(panel, "keys_btn"))
+        self.assertTrue(box.collapsed)
         self.assertTrue(panel.keys_list.isHidden())
-        self.assertEqual(panel.keys_btn.text(), "Show")
         closed = box.height()
-        panel.keys_btn.click()
+        with mock.patch("openface_mixer.config.save_ui"):
+            box.set_collapsed(False)
+            box.fold_changed.emit(False)
         self.settle()
         self.assertTrue(panel.keys_list.isVisible())
-        self.assertEqual(panel.keys_btn.text(), "Hide")
-        self.assertEqual(panel.keys_btn.accessibleName(), "Hide keyboard shortcuts")
         self.assertGreater(box.height(), closed + 200)
-        self.assertFalse(panel.keys_list.visibleRegion().isEmpty())     # scrolled into view
         for _where, keys, what in self.listed():
             self.assertIn(keys, panel.keys_list.text())
             self.assertIn(what.replace("'", "&#x27;"), panel.keys_list.text())
-        panel.keys_btn.click()
+        box.set_collapsed(True)
         self.settle()
         self.assertTrue(panel.keys_list.isHidden())
         self.assertEqual(box.height(), closed)

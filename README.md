@@ -456,6 +456,34 @@ keys: each can do any of these functions instead, and *Reset to default* brings 
 layout. The choice is kept for this computer, not with the mix. The ARC needs no driver or
 setup; Openface Mixer must be running for it to work (its window can be hidden, see below).
 
+### Mackie Control sharing (experimental)
+
+The **Mackie Control** settings section can share one Mackie Control surface between this mixer
+and a DAW. This is separate from the ARC USB and is off on every launch. Install the optional
+`python-rtmidi` package to enable it. Focus changes do **not** change audio routing or turn
+off direct monitoring.
+
+Enable sharing to create four ALSA MIDI ports. Connect the surface output to **Openface surface
+in**, **Openface surface out** to the surface input, **Openface daw out** to the DAW's Mackie
+input, and the DAW's Mackie output to **Openface daw in**. Do not also connect the surface
+directly to the DAW, or connect these ports back to one another: MIDI feedback loops can result.
+The port-open status does not verify these connections or that a DAW is
+running. Set the DAW to Mackie/Logic Control, not HUI.
+
+In **Hardware mixer** focus, the first eight faders address the first eight visible playback
+strips' sends to the currently selected submix, including stereo links and mirrored submixes.
+They edit those sends directly, without fader-group or Trim following. Other surface controls
+do nothing in this mode. Refresh sends current hardware fader positions to the surface. In
+**DAW** focus, MIDI messages and live DAW feedback pass through; no hardware sends are changed.
+DAW faders wait for current DAW feedback and pickup before accepting movement. If no feedback
+arrives after switching, reconnect or refresh the DAW control surface. DAW feedback and
+connection recovery are not yet guaranteed across every controller or DAW.
+
+Faders require pickup when their target changes; touch-sensitive fader feedback is deferred
+until release. A focus switch is refused while a surface button or fader is held. Changing
+hardware submix or strip mapping during a touched fader blocks that fader until release.
+This first prototype has not been validated against physical Mackie hardware or Cubase.
+
 ### Network remote (OSC)
 
 Openface Mixer can be controlled over the network by anything that speaks TotalMix FX's

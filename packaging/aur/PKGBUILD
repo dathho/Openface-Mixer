@@ -8,6 +8,7 @@ url="https://github.com/thomas-nelson23/Openface-Mixer"
 license=('MIT')
 depends=('python' 'pyside6' 'qt6-svg' 'libpipewire' 'pipewire-audio' 'pipewire-pulse'
          'libusb' 'alsa-utils' 'libpulse' 'hicolor-icon-theme')
+optdepends=('python-rtmidi: Mackie Control controller sharing')
 makedepends=('git')
 provides=('openface-mixer')
 conflicts=('openface-mixer')

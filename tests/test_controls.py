@@ -533,6 +533,21 @@ class MatrixTest(WindowCase):
         self.assertEqual(picture(stereo, -1.0), picture(stereo, 1.0))
 
 
+class MackieMixerTest(WindowCase):
+    def test_fader_writes_selected_submix_and_bottom_means_off(self):
+        from openface_mixer.model import NEG_INF, submix_of
+        w = self.w
+        strip = w.row_play.strips[0]
+        pair = submix_of(w.st, w.st["selected"])
+        other = (pair + 1) % len(w.st["out"])
+        before = w.st["sends"]["play"][strip.channels[0]][other][0]
+        w.mackie_move(0, -20.0)
+        self.assertEqual(w.st["sends"]["play"][strip.channels[0]][pair][0], -20.0)
+        self.assertEqual(w.st["sends"]["play"][strip.channels[0]][other][0], before)
+        w.mackie_move(0, NEG_INF)
+        self.assertIsNone(w.st["sends"]["play"][strip.channels[0]][pair][0])
+
+
 class MenuTest(WindowCase):
     def test_right_click_menus_are_deleted_after_use(self):
         w = self.w

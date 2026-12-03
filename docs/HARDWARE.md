@@ -795,6 +795,8 @@ channels. UFX III has 94 channels in each direction at single speed, 54 at doubl
 its Desktop Audio is limited to the first 12 USB channels because the selected USB alternate
 setting cannot yet be detected. Playback strips 13–24 require the 24-channel setting.
 
+In driver-based USB 2.0/FireWire mode, the original UFX exposes all 30 inputs and 30 outputs (12 Analog + 2 AES + 16 ADAT). In CC mode, RME caps the USB Audio 2.0 stream at 22 inputs and 22 outputs (up to 96 kHz) to ensure stability with iOS and generic class-compliant hosts: This drops ADAT B.  (RME Audio)
+
 The original UFX provides 802-style effects controls. UFX II, III and + channel effects and
 global effects controls are not exposed. For the USB models, the engine restores its saved or
 default routing on startup and reconnect; it does not read the full hardware mixer. Don't run

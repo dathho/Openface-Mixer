@@ -27,6 +27,7 @@ from .config import (
 )
 from .control_panel import ArcLink, ControlRoomPanel
 from .devices import DEVICES, UFX_INPUT_DEVICES, detect
+from .desktop_volume import DesktopVolume
 from .engine import Engine
 from .hardware import Hardware, pw_digiface_card
 from .matrix_view import MatrixView
@@ -190,6 +191,9 @@ class MainWindow(QMainWindow):
         self.control.recall.connect(self.recall_main)
         self.settings.add_control_room(self.control)
         self._build_control_mixer()
+        self.desktop_volume = DesktopVolume(self)
+        self.desktop_volume.changed.connect(self._refresh_desktop_volumes)
+        self.desktop_volume.error.connect(lambda text: self.notify(text, stay=True))
         self.remote_panel = RemotePanel(self.st, dev)
         self.settings.add_before_updates(self.remote_panel)
         self.remote = RemoteLink(self.remote_snapshot, self)
@@ -727,13 +731,6 @@ class MainWindow(QMainWindow):
         for s in (self.row_in if kind == "in" else self.row_play).strips:
             for c in s.channels:
                 shown[c] = solo[s.channels[0]]
-        if kind == "play" and CONTROL_ROOM_VIEW not in self.st["hidden"]:
-            present = set(self.dev.pcm_channels("play", self.mode)) & set(self.channels("play"))
-            for c in sinks.active_playback_pairs(self.st.get("desktop_endpoints", [])):
-                if {c, c + 1} <= present:
-                    for ch in (c, c + 1):
-                        first = c if self.st["stereo"]["play"][c // 2] else ch
-                        shown[ch] = solo[first]
         changed = shown != solo
         solo[:] = shown
         return changed
@@ -826,6 +823,7 @@ class MainWindow(QMainWindow):
     def _fold_control_playback(self):
         for strip in self.control_playback_strips:
             strip.set_folded(self.row_play.folded)
+            self._playback_title(strip)
         self._fit_control_mixer()
 
     def _fold_control_capture(self):
@@ -849,18 +847,10 @@ class MainWindow(QMainWindow):
 
     def refresh_control_mixer(self):
         cr = control_room.control_room(self.st)
-        present = set(self.dev.pcm_channels("play", self.mode)) & set(self.channels("play"))
-        playback = []
-        for c in sinks.active_playback_pairs(self.st.get("desktop_endpoints", [])):
-            if not {c, c + 1} <= present:
-                continue
-            for ch in (c, c + 1):
-                if ch == c + 1 and self.st["stereo"]["play"][c // 2]:
-                    continue
-                chans = strip_channels(self.st, "play", ch) if ch == c else [ch]
-                key = strip_key("play", ch)
-                playback.append((key, tuple(chans), self.label("play", ch, len(chans) == 2),
-                                 self.standard_label("play", ch, len(chans) == 2)))
+        playback = [(sinks.playback_node_name(endpoint), endpoint["name"],
+                     endpoint["layout"],
+                     tuple(ch for pair in endpoint["pairs"] for ch in (pair, pair + 1)))
+                    for endpoint in self.st.get("desktop_endpoints", []) if endpoint["enabled"]]
         capture_present = set(self.dev.pcm_channels("in", self.mode)) & set(self.channels("in"))
         capture = []
         for port in self.st["desktop_capture"]:
@@ -910,21 +900,21 @@ class MainWindow(QMainWindow):
                 self.control_playback_layout.removeWidget(strip)
                 strip.deleteLater()
             self.control_playback_strips = []
-            for key, chans, name, standard in playback:
-                s = Strip(key, name, list(chans), "play", show_pan=True, show_solo=True,
-                          standard=standard, color=strip_color(self.st, key),
-                          icon=strip_icon(self.st, key))
+            for node, name, layout, chans in playback:
+                s = Strip(node, name, [chans[0]], "play", show_pan=False)
+                s.channels = list(chans)
+                s.desktop_node = node
+                s.desktop_layout = layout
+                s.fader.setToolTip("Desktop device volume, shared with desktop sound settings")
+                s.mute.setToolTip("Mute this desktop playback device")
+                s.meter.setToolTip("Highest hardware playback level across this device's channels")
+                s.peak.setToolTip("Highest hardware playback peak · click to reset")
                 s.fader.changed.connect(lambda db, strip=s: self._control_playback_fader(strip, db))
-                s.pan.changed.connect(lambda value, strip=s: self._control_playback_pan(strip, value))
                 s.mute.toggled.connect(lambda on, strip=s: self._control_playback_mute(strip, on))
-                s.solo.toggled.connect(lambda on, strip=s: self._control_playback_solo(strip, on))
-                s.destination.clicked.connect(lambda _on=False, strip=s: self.open_destinations(strip))
                 s.clicked.connect(lambda: self.row_play.set_folded(False))
-                s.context_requested.connect(
-                    lambda pos, strip=s: self.strip_menu(strip, pos, control=strip))
-                s.rename_requested.connect(lambda strip=s: self.rename_strip(strip))
-                s.destination.show()
+                s.context_requested.connect(lambda pos, strip=s: self._playback_menu(strip, pos))
                 s.set_folded(self.row_play.folded)
+                self._playback_title(s)
                 self.control_playback_layout.addWidget(s)
                 self.control_playback_strips.append(s)
             for strip in self.control_strips:
@@ -970,6 +960,7 @@ class MainWindow(QMainWindow):
             self.refresh_settings_buttons()
             self.show_limited()
             self._fit_control_mixer()
+            self.desktop_volume.watch(s.desktop_node for s in self.control_playback_strips)
         assigned = {cr["main"], cr["main_b"], *cr["phones"]}
         visibility_changed = False
         for s in self.row_out.strips:
@@ -1010,23 +1001,36 @@ class MainWindow(QMainWindow):
                              s.output_pair != cr["main"])
             s.cue.blockSignals(False)
             s.show_flags()
-        for s in self.control_playback_strips:
-            p = strip_submix(self.st, s.key)
-            db, pan = self.st["sends"]["play"][s.channels[0]][p]
-            s.set_fader(NEG_INF if db is None else db)
-            s.pan.set_value(pan)
-            s.set_group(self.st["groups"].get(s.key))
-            self.refresh_destination(s)
-            for button, value in ((s.mute, self.st["mute"]["play"][s.channels[0]]),
-                                  (s.solo, self.st["solo"]["play"][s.channels[0]])):
-                button.blockSignals(True)
-                button.setChecked(value)
-                button.blockSignals(False)
-            s.show_flags()
+        self._refresh_desktop_volumes()
 
     def _control_playback_fader(self, strip, db):
-        self.on_fader(strip, db)
-        self.refresh_sends("play")
+        self.desktop_volume.set_volume(strip.desktop_node, db)
+
+    @staticmethod
+    def _playback_title(strip):
+        strip.title.setToolTip(f"{strip.name} ({strip.desktop_layout})\nDesktop playback volume"
+                               + (" · click to unfold" if strip.folded else ""))
+        strip.fader.setAccessibleName(f"{strip.name} desktop playback volume")
+
+    def _refresh_desktop_volumes(self):
+        for strip in self.control_playback_strips:
+            value = self.desktop_volume.values.get(strip.desktop_node)
+            strip.setEnabled(value is not None)
+            strip.setToolTip("" if value is not None else "Desktop playback device unavailable")
+            if value is not None and not self.desktop_volume.busy(strip.desktop_node):
+                db, muted = value
+                strip.set_fader(db)
+                strip.mute.blockSignals(True)
+                strip.mute.setChecked(muted)
+                strip.mute.blockSignals(False)
+                strip.show_flags()
+
+    def _playback_menu(self, strip, pos):
+        menu = QMenu(self)
+        menu.addAction("Fader to 0 dB", lambda: strip.fader.move_to(0.0))
+        menu.addAction("Fader to -∞", lambda: strip.fader.move_to(NEG_INF))
+        menu.exec(pos)
+        menu.deleteLater()
 
     @staticmethod
     def _capture_title(strip):
@@ -1097,17 +1101,8 @@ class MainWindow(QMainWindow):
                 return
         raise ValueError(f"Desktop Audio input {slot} is not selected")
 
-    def _control_playback_pan(self, strip, value):
-        self.set_pan("play", strip.channels, value)
-        self.refresh_sends("play")
-
     def _control_playback_mute(self, strip, on):
-        self.set_mute("play", strip.channels, on)
-        self.sync_strips()
-
-    def _control_playback_solo(self, strip, on):
-        self.set_solo("play", strip.channels, on)
-        self.sync_strips()
+        self.desktop_volume.set_mute(strip.desktop_node, on)
 
     def _control_output(self, strip):
         output = self.strips.get(strip_key("out", strip.output_pair))
@@ -1147,12 +1142,12 @@ class MainWindow(QMainWindow):
     def refresh_sends(self, kind):
         """Show the sends into the selected output pair on the source faders."""
         row = self.row_in if kind == "in" else self.row_play
-        for s in [*row.strips, *(self.control_playback_strips if kind == "play" else [])]:
+        for s in row.strips:
             p = strip_submix(self.st, s.key)
             gdb, pan = self.st["sends"][kind][s.channels[0]][p]
             s.set_fader(NEG_INF if gdb is None else gdb)
             s.pan.set_value(pan)
-            if self.dev.key in UFX_INPUT_DEVICES or s in self.control_playback_strips:
+            if self.dev.key in UFX_INPUT_DEVICES:
                 self.refresh_destination(s)
         self.show_limited()
         self.refresh_groups()
@@ -2076,9 +2071,6 @@ class MainWindow(QMainWindow):
         original = self.strips.get(strip.key)
         if original is not None and original is not strip:
             original.set_color(color)
-        for other in self.control_playback_strips:
-            if other.key == strip.key:
-                other.set_color(color)
         self.close_stale_fx_panels()        # the panels' name tags show the colour too
         self.matrix.rebuild()
         self.schedule_save()
@@ -2089,9 +2081,6 @@ class MainWindow(QMainWindow):
         original = self.strips.get(strip.key)
         if original is not None and original is not strip:
             original.set_icon(icon)
-        for other in self.control_playback_strips:
-            if other.key == strip.key:
-                other.set_icon(icon)
         self.schedule_save()
 
     def move_fader(self, strip, db):
@@ -2137,9 +2126,7 @@ class MainWindow(QMainWindow):
     def solo_group_channels(self, group):
         """[(kind, channel)] of the strips in the solo group that are shown."""
         return [(s.kind, c) for key, g in self.st["solo_groups"].items() if g == group
-                for s in [self.strips.get(key) or next(
-                    (p for p in self.control_playback_strips if p.key == key
-                     and CONTROL_ROOM_VIEW not in self.st["hidden"]), None)]
+                for s in [self.strips.get(key)]
                 if s is not None for c in s.channels]
 
     def toggle_group(self, kind, group):
@@ -2174,7 +2161,7 @@ class MainWindow(QMainWindow):
             b.setToolTip(f"{kind.title()} group {g}: {', '.join(names)}" if names else
                          f"{kind.title()} group {g} is empty · add channels from their "
                          "right-click menu")
-        for s in [*self.strips.values(), *self.control_playback_strips]:
+        for s in self.strips.values():
             if s.kind != "out":
                 g = mute_group(self.st, s.key, strip_submix(self.st, s.key))
                 s.set_group_muted(g if g and self.st["mute_groups"][g - 1]["on"] else 0)
@@ -2515,7 +2502,7 @@ class MainWindow(QMainWindow):
             return
         outs = {o for o, _src in self._limited}
         sel = self.st["selected"]
-        for s in [*self.strips.values(), *self.control_strips, *self.control_playback_strips]:
+        for s in [*self.strips.values(), *self.control_strips]:
             if s.kind == "out":
                 on = not outs.isdisjoint(s.channels)
                 s.set_limited("Some sends to this output are held at +6 dB, the most the card "
@@ -2831,9 +2818,10 @@ class MainWindow(QMainWindow):
                              [over_out[c] for c in s.channels] if self.dev.meter_overs else None)
         for s in self.control_playback_strips:
             chans = [N_IN + c for c in s.channels]
-            s.meter.push([src[c] for c in chans], dt,
-                         [rms_src[c] for c in chans] if "play" in self.dev.meter_rms else None,
-                         [over_src[c] for c in chans] if self.dev.meter_overs else None)
+            s.meter.push([max(src[c] for c in chans)], dt,
+                         [max(rms_src[c] for c in chans)]
+                         if "play" in self.dev.meter_rms else None,
+                         [max(over_src[c] for c in chans)] if self.dev.meter_overs else None)
         for s in self.control_capture_strips:
             s.meter.push([src[c] for c in s.channels], dt,
                          [rms_src[c] for c in s.channels] if "in" in self.dev.meter_rms else None,

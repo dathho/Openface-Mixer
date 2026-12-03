@@ -1234,6 +1234,7 @@ static void check_args(void)
 		"{ node.description = \"Openface Mixer Desktop Audio\" node.group = \"OpenfaceMixer\""
 		" application.name = \"Openface Mixer\" audio.position = [ FL FR FLC FRC SL SR ]"
 		" capture.props = { node.name = \"ofm\" media.class = Audio/Sink"
+		" monitor.channel-volumes = true"
 		" node.device-port-name-prefix = \"\""
 		" node.channel-names = [ \"Main/audio_in 1\" \"Main/audio_in 2\""
 		" \"Phones/audio_in 1\" \"Phones/audio_in 2\""

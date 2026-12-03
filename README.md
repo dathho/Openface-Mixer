@@ -417,15 +417,13 @@ can also have several pairs, or be cleared with **None**. Without Main Out, its 
 switches and Recall are inactive; Phones and Talkback continue to work. Use **Display → Show →
 Cntrl Rm** to show or hide the section without changing its routing.
 
-Selected Desktop Audio playback pairs also have **DA** strips pinned at the right of the
-Playback row. These mirror the playback source strips: their faders and pan control the send
-to the selected output submix, not the output master or recording level. The destination
-button can select another submix for a strip. Stereo linking follows the playback row;
-unavailable ports disappear until the sample rate permits them. The **Cntrl Rm** display toggle
-also shows or hides these strips. Selecting a Desktop Audio playback pair does not add a
-Control Room output strip; its hardware output remains in the Hardware Outputs row unless
-assigned to Main Out, Speaker B or Phones. As with other source strips, solo is cleared if neither
-view shows that channel. Each pinned section scrolls horizontally when needed.
+Each enabled Desktop Audio playback device has one strip pinned at the right of the Playback
+row. Its fader and mute control the whole desktop device and are shared with the desktop sound
+settings; they do not change hardware mixer sends. The meter shows the highest hardware playback
+level across the device's channels. Disabled devices have no strip, and an unavailable device's
+strip is disabled. The **Cntrl Rm** display toggle also shows or hides these strips. Hardware
+outputs remain in the Hardware Outputs row unless assigned to Main Out, Speaker B or Phones.
+Each pinned section scrolls horizontally when needed.
 
 The **Control Room** box in the settings panel has TotalMix's monitoring switches. They act on
 the output pair set as **Main Out** and are not part of presets:

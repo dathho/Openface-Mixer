@@ -1329,6 +1329,7 @@ static int node_args(const struct data *d, const struct pw_node *n, char *args, 
 		}
 		if (args_append(args, len, &used,
 				" ] capture.props = { node.name = \"%s\" media.class = Audio/Sink"
+				" monitor.channel-volumes = true"
 				" node.device-port-name-prefix = \"\" node.channel-names = [",
 				c->name) < 0)
 			return -1;

@@ -153,6 +153,10 @@ def active_playback_pairs(endpoints):
                    for ch in endpoint["pairs"]})
 
 
+def playback_node_name(endpoint):
+    return f"ofm_sink_{endpoint['id']}"
+
+
 def migrate_playback(channels, dev):
     """Convert the former flat selection to endpoints without dropping selected pairs."""
     selected = checked_playback_ports(channels, dev)
@@ -315,7 +319,7 @@ def file_text(lst, dev, playback_ports=None, capture_ports=None, desktop_endpoin
                 e = configured.get(ch) or {"kind": "sink", "ch": ch, "stereo": True,
                                             "name": dev.pair_label("play", ch, 1)}
                 values.extend(str(value) for pair in pcm_map(dev, e) for value in pair)
-            node = f"ofm_sink_{endpoint['id']}"
+            node = playback_node_name(endpoint)
             lines.append(f"sink-device {node} {endpoint['layout']} {' '.join(values)} "
                          f"{endpoint['name']}")
     else:

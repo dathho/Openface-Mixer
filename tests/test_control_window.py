@@ -128,7 +128,7 @@ class ControlRoomTest(WindowCase):
         self.assertEqual(strips[0].name, "Main Out")
         self.assertNotIn(1, strips)
         self.assertFalse(self.w.strips["out:1"].isHidden())
-        self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0, 1], [2, 3]])
+        self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0, 1, 2, 3]])
         self.cr["phones"] = [1]
         self.w.refresh_control_mixer()
         self.assertEqual(next(s.name for s in self.w.control_strips if s.output_pair == 1), "Phones")
@@ -139,95 +139,53 @@ class ControlRoomTest(WindowCase):
         self.w.refresh_control_mixer()
         self.assertFalse(self.w.strips["out:1"].isHidden())
 
-    def test_desktop_playback_strips_control_and_follow_source_sends(self):
+    def test_desktop_playback_master_is_independent_and_follows_desktop(self):
         self.addCleanup(self.set_desktop_pairs)
-        self.addCleanup(self.st["sends"].__setitem__, "play", copy.deepcopy(self.st["sends"]["play"]))
-        self.set_desktop_pairs(0, 2)
-        self.assertEqual([s.channels for s in self.w.control_playback_strips],
-                         [[0, 1], [2, 3]])
-        strip = self.w.control_playback_strips[0]
-        self.assertEqual(strip.name, self.w.label("play", 0, True))
-        self.assertEqual(strip.standard, self.w.standard_label("play", 0, True))
-        ordinary = self.w.strips["play:0"]
-        self.w.select_out(1, by_pair=True, reset_strips=True)
-        before = self.st["sends"]["play"][0][0][0]
-        strip.fader.move_to(-13)
-        self.assertEqual(self.st["sends"]["play"][0][1][0], -13)
-        self.assertEqual(self.st["sends"]["play"][1][1][0], -13)
-        self.assertEqual(self.st["sends"]["play"][0][0][0], before)
-        self.assertAlmostEqual(ordinary.fader.db(), -13)
-        ordinary.fader.move_to(-9)
-        self.assertAlmostEqual(strip.fader.db(), -9)
-        strip.mute.click()
-        self.assertTrue(ordinary.mute.isChecked())
-        ordinary.mute.click()
-        self.assertFalse(strip.mute.isChecked())
-        strip.solo.click()
-        self.assertTrue(ordinary.solo.isChecked())
-        ordinary.solo.click()
-        self.assertFalse(strip.solo.isChecked())
-        strip.pan.changed.emit(0.25)
-        self.assertEqual(ordinary.pan.value, 0.25)
-        self.w.set_pan("play", [0, 1], -0.5)
-        self.assertEqual(strip.pan.value, -0.5)
+        self.set_desktop_pairs(0, 2, 4, 6, 8)
+        first, second = self.w.control_playback_strips
+        self.assertEqual((first.name, first.channels), ("Test 1", list(range(8))))
+        self.assertEqual((second.name, second.channels), ("Test 2", [8, 9]))
+        volume = self.w.desktop_volume
+        volume.values = {first.desktop_node: (0.0, False),
+                         second.desktop_node: (-3.0, False)}
+        self.w._refresh_desktop_volumes()
+        sends = copy.deepcopy(self.st["sends"]["play"])
+        first.fader.move_to(-13)
+        first.mute.click()
+        self.assertAlmostEqual(volume.values[first.desktop_node][0], -13)
+        self.assertTrue(volume.values[first.desktop_node][1])
+        self.assertEqual(volume.values[second.desktop_node], (-3.0, False))
+        self.assertEqual(self.st["sends"]["play"], sends)
+        volume.values[first.desktop_node] = (-9, False)
+        volume.changed.emit()
+        self.assertAlmostEqual(first.fader.db(), -9)
+        self.assertFalse(first.mute.isChecked())
         self.w.row_play.set_folded(True)
-        self.assertTrue(strip.folded)
+        self.assertTrue(first.folded)
         self.w.row_play.set_folded(False)
-        self.set_desktop_pairs(0)
-        self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0, 1]])
+        self.st["desktop_endpoints"][0]["enabled"] = False
+        self.w.refresh_control_mixer()
+        self.assertEqual([s.name for s in self.w.control_playback_strips], ["Test 2"])
 
-    def test_desktop_playback_destination_and_hidden_source_solo(self):
+    def test_desktop_playback_unavailable_device_is_disabled(self):
         self.addCleanup(self.set_desktop_pairs)
-        self.addCleanup(self.st["sends"].__setitem__, "play", copy.deepcopy(self.st["sends"]["play"]))
-        self.addCleanup(self.w.unhide_all)
-        box = self.w.settings.show_boxes[m.CONTROL_ROOM_VIEW]
-        self.addCleanup(box.setChecked, True)
-        self.set_desktop_pairs(0)
-        strip = self.w.control_playback_strips[0]
-        self.w.select_strip_output(strip, 2)
-        strip.fader.move_to(-15)
-        self.assertEqual(self.st["sends"]["play"][0][2][0], -15)
-        self.assertAlmostEqual(self.w.strips["play:0"].fader.db(), -15)
-        self.w.hide_strip(self.w.strips["play:0"])
-        strip = self.w.control_playback_strips[0]
-        strip.solo.click()
-        self.assertTrue(self.st["solo"]["play"][0])
-        box.setChecked(False)
-        self.assertFalse(self.st["solo"]["play"][0])
-        box.setChecked(True)
-        strip.solo.click()
-        self.assertTrue(self.st["solo"]["play"][0])
-        self.set_desktop_pairs()
-        self.assertFalse(self.st["solo"]["play"][0])
-
-    def test_desktop_playback_fader_groups_and_rate_availability(self):
-        self.addCleanup(self.set_desktop_pairs)
-        self.addCleanup(self.st["sends"].__setitem__, "play", copy.deepcopy(self.st["sends"]["play"]))
         self.set_desktop_pairs(0, 14)
-        first = self.w.control_playback_strips[0]
-        ordinary = self.w.strips["play:0"]
-        other = self.w.strips["play:2"]
-        self.w.select_out(0, by_pair=True, reset_strips=True)
-        first.fader.move_to(0)
-        other.fader.move_to(-10)
-        self.w.set_group(first, 1)
-        self.w.set_group(other, 1)
-        self.assertEqual(ordinary.group, 1)
-        first.fader.move_to(-6)
-        self.assertAlmostEqual(ordinary.fader.db(), -6)
-        self.assertAlmostEqual(other.fader.db(), -16)
+        strip = self.w.control_playback_strips[0]
+        self.w.desktop_volume.values.pop(strip.desktop_node, None)
+        self.w._refresh_desktop_volumes()
+        self.assertFalse(strip.isEnabled())
         self.w.mode = 4
         self.w.rebuild_all()
-        self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0, 1]])
+        self.assertEqual(len(self.w.control_playback_strips), 1)
         self.w.mode = 1
-        self.w.rebuild_all()
-        self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0, 1], [14, 15]])
-        self.st["groups"].clear()
         self.w.rebuild_all()
 
     def test_many_desktop_strips_scroll_inside_pinned_playback_section(self):
         self.addCleanup(self.set_desktop_pairs)
-        self.set_desktop_pairs(*range(0, 24, 2))
+        self.st["desktop_endpoints"] = [
+            {"id": f"scroll{i}", "name": f"Device {i}", "layout": "stereo",
+             "pairs": [2 * i], "enabled": True} for i in range(12)]
+        self.w.refresh_control_mixer()
         self.settle()
         room = self.w.control_playback
         self.assertEqual(len(self.w.control_playback_strips), 12)
@@ -266,15 +224,14 @@ class ControlRoomTest(WindowCase):
         self.set_desktop_pairs(0)
         self.w.toggle_stereo("play", 0, False)
         self.settle()
-        self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0], [1]])
+        self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0, 1]])
         src = [0.0] * m.N_SRC
         out = [0.0] * (m.N_PAIRS * 2)
         src[m.N_IN:m.N_IN + 2] = [0.6, 0.4]
         with mock.patch.object(self.w.engine, "read_peaks",
                                return_value=(src, out, src, out, src, out)):
             self.w.update_meters()
-        for strip in self.w.control_playback_strips:
-            self.assertEqual(strip.meter.levels, self.w.strips[strip.key].meter.levels)
+        self.assertEqual(self.w.control_playback_strips[0].meter.levels, [0.6])
         self.w.toggle_stereo("play", 0, True)
         self.settle()
         self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0, 1]])
@@ -601,12 +558,8 @@ class ControlRoomEffectsTest(WindowCase):
         self.addCleanup(self.set_desktop_pairs)
         ch = self.w.st["desktop_endpoints"][0]["pairs"][0]
         strip = next(s for s in self.w.control_playback_strips if s.channels[0] == ch)
-        ordinary = self.w.strips[strip.key]
-        strip.fader.move_to(-11)
-        self.assertAlmostEqual(ordinary.fader.db(), -11)
-        ordinary.mute.click()
-        self.assertTrue(strip.mute.isChecked())
-        ordinary.mute.click()
+        self.assertEqual(strip.name, self.w.st["desktop_endpoints"][0]["name"])
+        self.assertEqual(strip.channels, [ch, ch + 1])
 
     def test_speaker_b_uses_physical_output_settings_and_effects(self):
         cr = control_room.control_room(self.w.st)

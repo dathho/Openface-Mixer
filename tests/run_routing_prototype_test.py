@@ -284,6 +284,119 @@ def check_desktop_capture(runtime, env, audio_tester, engine, stereo_gain, confi
         stop(bus)
 
 
+def check_desktop_playback_volume(runtime, env, engine, config):
+    original = config.read_text()
+    bus = subprocess.Popen(
+        ["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    manager = pulse = player = None
+    try:
+        if not select.select([bus.stdout], [], [], 10)[0]:
+            raise RuntimeError("Private session bus timed out")
+        managed = {**env, "DBUS_SESSION_BUS_ADDRESS": bus.stdout.readline().strip(),
+                   "PULSE_SERVER": f"unix:{runtime}/pulse/native",
+                   "XDG_STATE_HOME": str(runtime)}
+        with (runtime / "playback-volume.log").open("w+") as log:
+            manager = subprocess.Popen(["wireplumber"], env=managed, stdout=log, stderr=log)
+            pulse = subprocess.Popen(["pipewire-pulse"], env=managed, stdout=log, stderr=log)
+            config.write_text(
+                "sink-device ofm_sink_studio 5.1 "
+                "0 1 0 1 0 1 2 3 2 3 2 3 4 5 4 5 4 5 Studio A\n"
+                "sink-device ofm_sink_other stereo 6 7 6 7 6 7 Studio B\n"
+            )
+            engine.send_signal(signal.SIGUSR2)
+
+            def sink_list():
+                result = subprocess.run(["pactl", "-f", "json", "list", "sinks"],
+                                        env=managed, capture_output=True, text=True)
+                return json.loads(result.stdout) if result.returncode == 0 else []
+
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if {"ofm_sink_studio", "ofm_sink_other"} <= {
+                        sink["name"] for sink in sink_list()}:
+                    break
+                time.sleep(0.1)
+            else:
+                log.flush()
+                log.seek(0)
+                raise RuntimeError(f"Desktop playback sinks not available:\n{log.read()}")
+            source = runtime / "playback-test.raw"
+            source.write_bytes(struct.pack("<6f", *(0.25,) * 6) * 48000 * 12)
+            player = subprocess.Popen(
+                ["pw-cat", "--playback", "--raw", "--target", "ofm_sink_studio",
+                 "--channels", "6", "--channel-map", "5.1", "--format", "f32", str(source)],
+                env=managed, stdout=log, stderr=log)
+
+            def monitor(label, expected):
+                output = runtime / f"playback-{label}.raw"
+                recorder = subprocess.Popen(
+                    ["pw-cat", "--record", "--raw", "--target", "ofm_sink_studio",
+                     "--properties", "{ stream.capture.sink = true }", "--channels", "6",
+                     "--channel-map", "5.1", "--format", "f32", str(output)],
+                    env=managed, stdout=log, stderr=log)
+                try:
+                    deadline = time.monotonic() + 10
+                    while not output.exists() or output.stat().st_size < 48000 * 6 * 4:
+                        if recorder.poll() is not None or time.monotonic() >= deadline:
+                            raise RuntimeError(f"Playback monitor {label} failed")
+                        time.sleep(0.05)
+                finally:
+                    stop(recorder)
+                data = output.read_bytes()
+                samples = struct.unpack(f"<{len(data) // 4}f", data)
+                matches = sum(all(abs(samples[i + ch] - expected) < 0.0001 for ch in range(6))
+                              for i in range(0, len(samples) - 5, 6))
+                if matches < 2048:
+                    raise RuntimeError(f"{label}: only {matches} frames had expected volume")
+
+            monitor("full", 0.25)
+            subprocess.run(["pactl", "set-sink-volume", "ofm_sink_studio", "32768"],
+                           env=managed, check=True, capture_output=True)
+            time.sleep(0.4)
+            monitor("reduced", 0.03125)
+            other = next(s for s in sink_list() if s["name"] == "ofm_sink_other")
+            if other["mute"] or any(v["value"] != 65536 for v in other["volume"].values()):
+                raise RuntimeError("Changing one desktop device affected another")
+            subprocess.run(["pactl", "set-sink-mute", "ofm_sink_studio", "1"],
+                           env=managed, check=True, capture_output=True)
+            time.sleep(0.4)
+            monitor("muted", 0.0)
+            time.sleep(2)
+            definitions = config.read_text()
+            config.write_text("# no desktop devices\n")
+            engine.send_signal(signal.SIGUSR2)
+            deadline = time.monotonic() + 10
+            while any(s["name"] == "ofm_sink_studio" for s in sink_list()):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Desktop playback device did not disappear")
+                time.sleep(0.1)
+            config.write_text(definitions)
+            engine.send_signal(signal.SIGUSR2)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                studio = next((s for s in sink_list() if s["name"] == "ofm_sink_studio"), None)
+                if studio and studio["mute"] and all(
+                        v["value"] == 32768 for v in studio["volume"].values()):
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("Desktop playback volume was not restored on sink recreation")
+            print("Verified 5.1 device volume and mute on all monitor channels independently")
+            print("Verified desktop playback volume and mute survive sink recreation")
+    finally:
+        if player:
+            stop(player)
+        if pulse:
+            stop(pulse)
+        if manager:
+            stop(manager)
+        stop(bus)
+        config.write_text(original)
+        engine.send_signal(signal.SIGUSR2)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="ofm-routing-test-") as directory:
         runtime = Path(directory)
@@ -409,6 +522,7 @@ def main():
                                                        ("test_input", "Audio/Source")})
                 check_desktop_capture(runtime, env, audio_tester, engine, 0.25, config)
                 print("Verified recording gains persist after engine restart")
+                check_desktop_playback_volume(runtime, env, engine, config)
                 engine.send_signal(signal.SIGUSR1)
                 time.sleep(0.3)
                 config.write_text("source test_input 2 3 6 7 -1 -1 ofm:Input\n")

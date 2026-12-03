@@ -15,7 +15,8 @@ WORKSPACE_VERSION = 1   # the parts inside have their own (state, presets)
 # never in a workspace: solo, which never survives a restart either, the OSC remote's
 # settings, which belong to this computer's network (a file must not open a port), and the
 # desktop sinks and sources and their playback route, which belong to this computer
-NOT_IN_WORKSPACE = ("solo", "remote", "sinks", "desktop_playback", "desktop_capture",
+NOT_IN_WORKSPACE = ("solo", "remote", "sinks", "desktop_playback", "desktop_endpoints",
+                    "desktop_capture",
                     "desktop_capture_levels")
 
 
@@ -181,6 +182,7 @@ def import_workspace(path, dev):
     st.pop("remote", None)
     st.pop("sinks", None)
     st.pop("desktop_playback", None)
+    st.pop("desktop_endpoints", None)
     st.pop("desktop_capture", None)
     st.pop("desktop_capture_levels", None)
     slots, damaged = read_slots(data.get("presets"))

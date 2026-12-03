@@ -9,7 +9,7 @@ from unittest import mock
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 try:
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QTimer, Signal
     from PySide6.QtGui import QHelpEvent, QPalette, QWheelEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QComboBox, QMenu
@@ -26,6 +26,28 @@ ENGINE_STUBS = dict(status=lambda self: None, outdated=lambda self: False,
                     start=lambda self: (True, "stub"), stop=lambda self: None)
 WINDOW_STUBS = dict(poll_hw=lambda self: None, poll_profile=lambda self: None,
                     poll_pw_clock=lambda self: None, ensure_engine=lambda self: None)
+
+
+if QApplication:
+    class FakeDesktopVolume(QObject):
+        changed = Signal()
+        error = Signal(str)
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.values = {}
+
+        def busy(self, name):
+            return False
+
+        def watch(self, names):
+            pass
+
+        def set_volume(self, name, db):
+            self.values[name] = (db, self.values[name][1])
+
+        def set_mute(self, name, muted):
+            self.values[name] = (self.values[name][0], muted)
 
 
 @unittest.skipUnless(QApplication, "needs PySide6")
@@ -45,6 +67,7 @@ class WindowCase(unittest.TestCase):
         for patch in (mock.patch.object(config, "CONFIG_DIR", home / "config"),
                       mock.patch.object(config, "UI_FILE", home / "config" / "ui.json"),
                       mock.patch.object(arc, "find_port", lambda: None),
+                      mock.patch.object(app, "DesktopVolume", FakeDesktopVolume),
                       mock.patch.multiple(engine.Engine, **ENGINE_STUBS),
                       mock.patch.multiple(app.MainWindow, **WINDOW_STUBS)):
             patch.start()
@@ -84,6 +107,19 @@ class WindowCase(unittest.TestCase):
         editor.setText(text)
         QTest.keyClick(editor, key or Qt.Key_Return)
         self.settle()
+
+    def set_desktop_pairs(self, *pairs):
+        layouts = {1: "stereo", 2: "quad", 3: "6.0-front", 4: "cube"}
+        endpoints = []
+        for index, offset in enumerate(range(0, len(pairs), 4)):
+            group = list(pairs[offset:offset + 4])
+            endpoints.append({
+                "id": f"test{index}", "name": f"Test {index + 1}",
+                "layout": layouts[len(group)], "pairs": group, "enabled": True,
+            })
+        self.w.st["desktop_endpoints"] = endpoints
+        self.w.settings._refresh_desktop_audio_button()
+        self.w.settings.desktop_audio_changed.emit()
 
 
 class WheelTest(WindowCase):

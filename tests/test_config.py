@@ -163,7 +163,7 @@ class StateFileTest(unittest.TestCase):
         self.path.write_text(saved(good_state()))
         st, problem = config.load_state()
         self.assertIsNone(problem)
-        self.assertEqual(st["desktop_playback"], [])
+        self.assertEqual(st["desktop_endpoints"], [])
         self.assertEqual(st["desktop_capture"], [])
 
     def test_round_trip(self):
@@ -269,7 +269,8 @@ class DeviceStateTest(unittest.TestCase):
                 mono, _stereo = sinks.capture_choices(dev)
                 self.assertEqual(st["desktop_capture"],
                                  [{"ch": mono[0][0], "stereo": False}] if mono else [])
-                self.assertEqual(st["desktop_playback"], sinks.playback_pairs(dev)[:1])
+                self.assertEqual(sinks.active_playback_pairs(st["desktop_endpoints"]),
+                                 sinks.playback_pairs(dev)[:1])
                 config.matrix_file_bytes(st, dev)
 
     def test_sends_on_channels_the_interface_lacks_are_cleared(self):

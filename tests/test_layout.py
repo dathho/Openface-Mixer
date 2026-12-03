@@ -381,7 +381,10 @@ class LightsTest(WindowCase):
         from openface_mixer import theme
         st = self.w.st
         st["desktop_capture"] = [{"ch": 4, "stereo": False}, {"ch": 4, "stereo": True}]
-        st["desktop_playback"] = [4, 6]
+        st["desktop_endpoints"] = [{
+            "id": "studio", "name": "Studio A", "layout": "quad",
+            "pairs": [4, 6], "enabled": True,
+        }]
         status = {"pipewire": True, "desktop_play_links": (1, 0),
                   "desktop_capture_links": (1 << 8, 0, 0, 0, 0, 0)}
         panel = self.poll(**status)
@@ -406,7 +409,7 @@ class LightsTest(WindowCase):
                              .desktop_audio_label.text()), theme.RED.name())
         self.assertIn("Unknown", self.poll().desktop_audio_label.toolTip())
         st["desktop_capture"] = []
-        st["desktop_playback"] = []
+        st["desktop_endpoints"] = []
         self.assertEqual(dot(self.poll(**status).desktop_audio_label.text()), theme.MUTED)
 
     def test_no_ring_and_no_amber_anywhere(self):

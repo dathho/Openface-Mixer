@@ -93,12 +93,13 @@ fi
 
 # --- engine services. Restore selected Desktop Audio devices after replacing the engines.
 login_units=$(PYTHONPATH="$SHARE${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+from openface_mixer import sinks
 from openface_mixer.config import load_state, state_file
 from openface_mixer.devices import DEVICES
 for dev in DEVICES.values():
     if state_file(dev).exists():
         state, _ = load_state(dev)
-        if state["desktop_playback"] or state["desktop_capture"]:
+        if sinks.active_playback_pairs(state["desktop_endpoints"]) or state["desktop_capture"]:
             print(dev.service)
 ')
 DIGIFACE=openface-mixer-engine.service

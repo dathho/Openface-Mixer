@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_ID, APP_NAME
-from . import arc, commands, control_room, fx, hdspe, osc_remote, sinks, tray
+from . import arc, commands, config, control_room, fx, hdspe, osc_remote, sinks, tray
 from .channel_settings import ChannelSettings
 from .fx_panels import DynamicsPanel, EqPanel, FxUnitPanel, RoomEqPanel
 from .config import (
@@ -2392,8 +2392,21 @@ class MainWindow(QMainWindow):
         self.schedule_save()
         self.notify(f"Layout “{layout['name']}”")
 
+    def _user_file_dir(self, folder, title):
+        path = config.CONFIG_DIR / folder
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            QMessageBox.warning(self, title, f"Could not open {path}:\n{reason(e)}")
+            return None
+        return str(path)
+
     def export_mix(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Export mix", "mix.ofmix.json",
+        folder = self._user_file_dir("usermx", "Export mix")
+        if folder is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export mix",
+                                              str(Path(folder) / "mix.ofmix.json"),
                                               "Openface Mixer mix (*.json)")
         if not path:
             return
@@ -2405,7 +2418,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export mix", f"Could not export to {path}:\n{reason(e)}")
 
     def import_mix(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Import mix", "", "Openface Mixer mix (*.json)")
+        folder = self._user_file_dir("usermx", "Import mix")
+        if folder is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Import mix", folder,
+                                              "Openface Mixer mix (*.json)")
         if not path:
             return
         try:
@@ -2416,8 +2433,11 @@ class MainWindow(QMainWindow):
         self.replace_mix(mix, f"Imported “{name}”")
 
     def save_workspace(self):
+        folder = self._user_file_dir("userws", "Save workspace")
+        if folder is None:
+            return
         path, _ = QFileDialog.getSaveFileName(self, "Save workspace",
-                                              f"{self.dev.key}.workspace.json",
+                                              str(Path(folder) / f"{self.dev.key}.workspace.json"),
                                               "Openface Mixer workspace (*.json)")
         if not path:
             return
@@ -2433,7 +2453,10 @@ class MainWindow(QMainWindow):
         """Every part of the file is checked before anything is replaced. The mix it replaces
         is kept for Restore previous mix, and the window then reopens with what was loaded,
         as after a change of UI scale."""
-        path, _ = QFileDialog.getOpenFileName(self, "Load workspace", "",
+        folder = self._user_file_dir("userws", "Load workspace")
+        if folder is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Load workspace", folder,
                                               "Openface Mixer workspace (*.json)")
         if not path:
             return

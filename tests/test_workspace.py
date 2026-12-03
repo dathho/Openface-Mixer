@@ -179,6 +179,21 @@ class WorkspaceFileTest(unittest.TestCase):
 class WorkspaceWindowTest(test_mix_window.MixWindowTest):
     """Save and Load workspace in the Mix section."""
 
+    def test_workspace_file_dialogs_default_to_userws(self):
+        w = self.window()
+        folder = self.dir / "config" / "userws"
+        self.assertFalse(folder.exists())
+        self.save_name.return_value = ("", "")
+        self.open_name.return_value = ("", "")
+
+        w.save_workspace()
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(Path(self.save_name.call_args.args[2]),
+                         folder / f"{self.dev.key}.workspace.json")
+
+        w.load_workspace()
+        self.assertEqual(self.open_name.call_args.args[2], str(folder))
+
     def test_save_and_load(self):
         w = self.window()
         w.st["names"]["in:0"] = "Vox"

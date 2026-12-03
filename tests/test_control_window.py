@@ -487,10 +487,10 @@ class ControlRoomTest(WindowCase):
         scroll.ensureWidgetVisible(spin)
         self.w.sidebar.activateWindow()  # offscreen, an earlier test's menu may have taken it
         self.settle()
-        QTest.mouseClick(spin, Qt.LeftButton)               # clicked first: now it is meant
+        QTest.mouseClick(spin, Qt.LeftButton)               # even clicked, the wheel never sets it
         self.assertTrue(spin.hasFocus())
         self.wheel(spin, 0, 120)
-        self.assertEqual(self.cr["dim_db"], -19.0)
+        self.assertEqual((spin.value(), self.cr["dim_db"]), (-20.0, -20.0))
 
     def test_recall_sets_main_out_and_its_group_follows(self):
         self.panel.amounts["recall_db"].setValue(-12.5)

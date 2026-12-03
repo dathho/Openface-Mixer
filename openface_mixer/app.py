@@ -729,7 +729,7 @@ class MainWindow(QMainWindow):
                 shown[c] = solo[s.channels[0]]
         if kind == "play" and CONTROL_ROOM_VIEW not in self.st["hidden"]:
             present = set(self.dev.pcm_channels("play", self.mode)) & set(self.channels("play"))
-            for c in self.st.get("desktop_playback", []):
+            for c in sinks.active_playback_pairs(self.st.get("desktop_endpoints", [])):
                 if {c, c + 1} <= present:
                     for ch in (c, c + 1):
                         first = c if self.st["stereo"]["play"][c // 2] else ch
@@ -851,7 +851,7 @@ class MainWindow(QMainWindow):
         cr = control_room.control_room(self.st)
         present = set(self.dev.pcm_channels("play", self.mode)) & set(self.channels("play"))
         playback = []
-        for c in self.st.get("desktop_playback", []):
+        for c in sinks.active_playback_pairs(self.st.get("desktop_endpoints", [])):
             if not {c, c + 1} <= present:
                 continue
             for ch in (c, c + 1):
@@ -871,7 +871,8 @@ class MainWindow(QMainWindow):
                 capture.append((identity, ch, stereo, self.label("in", ch, stereo)))
         assignments = (cr["main"], cr["main_b"], tuple(cr["phones"]),
                        tuple(self.out_pairs(all_pairs=True)),
-                       tuple(self.st.get("desktop_playback", [])), tuple(playback), tuple(capture))
+                       tuple(sinks.active_playback_pairs(
+                           self.st.get("desktop_endpoints", []))), tuple(playback), tuple(capture))
         if assignments != self._control_assignments:
             self._control_assignments = assignments
             for strip in self.control_capture_strips:
@@ -2451,7 +2452,7 @@ class MainWindow(QMainWindow):
         if "remote" in self.st:
             st["remote"] = self.st["remote"]    # so is the OSC remote (never in a workspace)
         st["sinks"] = self.st["sinks"]      # and the desktop sinks and sources
-        st["desktop_playback"] = self.st["desktop_playback"]
+        st["desktop_endpoints"] = self.st["desktop_endpoints"]
         st["desktop_capture"] = self.st["desktop_capture"]
         st["desktop_capture_levels"] = self.st["desktop_capture_levels"]
         try:
@@ -2629,7 +2630,8 @@ class MainWindow(QMainWindow):
         """Write the selected virtual sink ports and tell the engine to reload them."""
         if save_sinks(self.st, self.dev):
             self.engine.reload_sinks()
-        selected = bool(self.st["desktop_playback"] or self.st["desktop_capture"])
+        selected = bool(sinks.active_playback_pairs(self.st["desktop_endpoints"]) or
+                        self.st["desktop_capture"])
         if selected != self._login_start:
             error = self.engine.set_login_start(selected)
             self._login_start = selected
@@ -2953,7 +2955,8 @@ def run(app, dev, background, show):
             previous = None
         code = app.exec()
         if w.switch_to != w.dev.key:
-            if w.st["desktop_playback"] or w.st["desktop_capture"]:
+            if (sinks.active_playback_pairs(w.st["desktop_endpoints"]) or
+                    w.st["desktop_capture"]):
                 if w._start_timer.isActive():
                     w._start_timer.stop()
                     w.start_engine()

@@ -116,7 +116,7 @@ def load_state(dev=DEFAULT):
             problem = "reset" if path.exists() else None
             st = _read_state(path, phones, False) or upgrade_state(None, phones)
             if first_install:
-                st["desktop_playback"] = sinks.playback_pairs(dev)[:1]
+                st["desktop_endpoints"] = sinks.default_endpoints(dev)
                 mono, _stereo = sinks.capture_choices(dev)
                 st["desktop_capture"] = ([{"ch": mono[0][0], "stereo": False}]
                                          if mono else [])
@@ -129,7 +129,10 @@ def ready_state(st, dev=DEFAULT):
     control_room.load(st, dev.phones_pair(1))
     dev.upgrade_settings(st)
     st["sinks"] = sinks.checked(st.get("sinks"), dev)
-    st["desktop_playback"] = sinks.checked_playback_ports(st.get("desktop_playback"), dev)
+    if not isinstance(st.get("desktop_endpoints"), list):
+        st["desktop_endpoints"] = sinks.migrate_playback(st.get("desktop_playback"), dev)
+    st["desktop_endpoints"] = sinks.checked_endpoints(st["desktop_endpoints"], dev)
+    st.pop("desktop_playback", None)
     st["desktop_capture"] = sinks.checked_capture_ports(st.get("desktop_capture"), dev)
     st["desktop_capture_levels"] = sinks.checked_capture_levels(st.get("desktop_capture_levels"))
     if dev.key not in UFX_INPUT_DEVICES:
@@ -176,8 +179,8 @@ def save_state(st, dev=DEFAULT):
 def save_sinks(st, dev=DEFAULT):
     """Write sinks.conf for the engine if the list changed. Returns True if it was written
     (the engine is then told to read it, Engine.reload_sinks)."""
-    text = sinks.file_text(st["sinks"], dev, st.get("desktop_playback"),
-                           st.get("desktop_capture"))
+    text = sinks.file_text(st["sinks"], dev, capture_ports=st.get("desktop_capture"),
+                           desktop_endpoints=st.get("desktop_endpoints"))
     path = sinks_file(dev)
     try:
         if path.read_text() == text:

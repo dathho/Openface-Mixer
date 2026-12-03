@@ -199,16 +199,17 @@ class EngineStartTest(WindowCase):
 
     def test_desktop_selections_control_login_startup(self):
         w = self.w
-        old_play, old_capture = w.st["desktop_playback"], w.st["desktop_capture"]
-        self.addCleanup(w.st.__setitem__, "desktop_playback", old_play)
+        old_play, old_capture = w.st["desktop_endpoints"], w.st["desktop_capture"]
+        self.addCleanup(w.st.__setitem__, "desktop_endpoints", old_play)
         self.addCleanup(w.st.__setitem__, "desktop_capture", old_capture)
         self.addCleanup(setattr, w, "_login_start", None)
         w._login_start = None
         with mock.patch.object(w.engine, "set_login_start", return_value=None) as login:
-            w.st["desktop_playback"], w.st["desktop_capture"] = [0], []
+            w.st["desktop_endpoints"], w.st["desktop_capture"] = old_play, []
             w.sync_sinks()
             w.sync_sinks()
-            w.st["desktop_playback"], w.st["desktop_capture"] = [], [{"ch": 0, "stereo": False}]
+            w.st["desktop_endpoints"], w.st["desktop_capture"] = [], [
+                {"ch": 0, "stereo": False}]
             w.sync_sinks()
             w.st["desktop_capture"] = []
             w.sync_sinks()

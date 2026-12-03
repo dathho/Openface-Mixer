@@ -85,6 +85,19 @@ class WindowCase(unittest.TestCase):
         QTest.keyClick(editor, key or Qt.Key_Return)
         self.settle()
 
+    def set_desktop_pairs(self, *pairs):
+        layouts = {1: "stereo", 2: "quad", 3: "6.0-front", 4: "cube"}
+        endpoints = []
+        for index, offset in enumerate(range(0, len(pairs), 4)):
+            group = list(pairs[offset:offset + 4])
+            endpoints.append({
+                "id": f"test{index}", "name": f"Test {index + 1}",
+                "layout": layouts[len(group)], "pairs": group, "enabled": True,
+            })
+        self.w.st["desktop_endpoints"] = endpoints
+        self.w.settings._refresh_desktop_audio_button()
+        self.w.settings.desktop_audio_changed.emit()
+
 
 class WheelTest(WindowCase):
     def setUp(self):

@@ -75,6 +75,16 @@
 
 #define MAX_OBJ 2048
 
+enum desktop_layout {
+	DESKTOP_AUTO,
+	DESKTOP_STEREO,
+	DESKTOP_QUAD,
+	DESKTOP_51,
+	DESKTOP_60_FRONT,
+	DESKTOP_71,
+	DESKTOP_CUBE,
+};
+
 struct obj {
 	uint32_t id;
 	int type; /* 1 node, 2 port, 3 link */
@@ -91,6 +101,7 @@ struct pw_node_cfg {
 	bool source;
 	bool link;              /* false: make a sink's ports, but don't route them to the interface */
 	bool aggregate;         /* all selected desktop output pairs share one Audio/Sink node */
+	enum desktop_layout layout;
 	char name[64];
 	char desc[96];          /* node.description: what the desktop's sound settings show */
 	int8_t chan[3][2];      /* left and right PCM channel at 1x, 2x and 4x speed; -1: none
@@ -604,10 +615,13 @@ static int node_ports(struct data *d, const struct pw_node *n, struct obj *from[
 	return chans;
 }
 
+static int playback_port_name(const struct pw_node_cfg *cfg, unsigned int channel,
+			      const char *kind, char *name, size_t size);
+
 static bool desktop_link(struct data *d, const struct pw_node *n)
 {
 	const struct pw_node_cfg *c = &n->cfg;
-	struct obj *sink = node_by_prefix(d, "ofm", 1);
+	struct obj *sink = node_by_prefix(d, c->name, 1);
 	struct obj *dev = device_node(d, false);
 	bool complete = sink && dev;
 	if (!complete)
@@ -682,7 +696,6 @@ static void desktop_hardware_status(struct data *d)
 		char name[96];
 		snprintf(name, sizeof(name), "ofm-mixer-%s", d->be->key);
 		struct obj *routing = node_by_prefix(d, name, 1);
-		struct obj *sink = node_by_prefix(d, "ofm", 1);
 		struct obj *out = device_node(d, false);
 		struct obj *in = device_node(d, true);
 		for (int n = 0; n < d->n_nodes; n++) {
@@ -690,13 +703,18 @@ static void desktop_hardware_status(struct data *d)
 			const struct pw_node_cfg *cfg = &node->cfg;
 			if (!node->module)
 				continue;
-			if (cfg->aggregate && sink && out) {
+			if (cfg->aggregate && out) {
+				struct obj *sink = node_by_prefix(d, cfg->name, 1);
+				if (!sink)
+					continue;
 				for (unsigned int i = 0; i + 1 < cfg->n_channels; i += 2) {
 					bool complete = true;
 					for (unsigned int side = 0; side < 2; side++) {
 						unsigned int index = i + side;
 						int pcm = cfg->desktop_chan[d->speed][index];
 						char port_name[MAX_CHANNEL_NAME + sizeof("monitor_")];
+						char route_name[160];
+						struct routing_channel *route = NULL;
 						snprintf(port_name, sizeof(port_name), "monitor_%s",
 							 cfg->channel_names[index]);
 						struct obj *monitor = port_find(d, sink->id, port_name, true);
@@ -704,12 +722,20 @@ static void desktop_hardware_status(struct data *d)
 							device_port(d, out, false, pcm, false);
 						if (!hardware && pcm >= 0 && pcm < 2)
 							hardware = device_port(d, out, false, pcm, true);
+						if (playback_port_name(cfg, index, "hardware_playback",
+								      route_name, sizeof(route_name)) == 0)
+							for (unsigned int rch = 0; rch < r->plan.count; rch++)
+								if (!r->plan.channels[rch].capture &&
+								    strcmp(r->plan.channels[rch].output,
+									   route_name) == 0) {
+									route = &r->plan.channels[rch];
+									break;
+								}
 						complete = complete && monitor && hardware &&
 							link_confirmed(d, monitor->id, hardware->id) &&
-							index < r->plan.count &&
-							!r->plan.channels[index].capture &&
+							route &&
 							routing_hardware_linked(d, routing, out,
-										&r->plan.channels[index]);
+										route);
 					}
 					int first = cfg->desktop_chan[0][i];
 					if (complete && first >= 0) {
@@ -873,10 +899,42 @@ static bool node_desc_ok(const char *s)
 	return true;
 }
 
-/* sinks.conf, which the GUI writes: one line per output pair, sink or source,
- *	sink|sink-unlinked|source NAME L1 R1 L2 R2 L4 R4 DESCRIPTION
- * NAME the node name, Ln and Rn the left and right PCM channel at speed n (see pw_node_cfg),
- * DESCRIPTION the rest of the line. Empty lines and lines starting with # are skipped. */
+static bool desktop_layout_parse(const char *text, enum desktop_layout *layout,
+				 unsigned int *pairs)
+{
+	static const struct {
+		const char *name;
+		enum desktop_layout layout;
+		unsigned int pairs;
+	} layouts[] = {
+		{ "stereo", DESKTOP_STEREO, 1 }, { "quad", DESKTOP_QUAD, 2 },
+		{ "5.1", DESKTOP_51, 3 }, { "6.0-front", DESKTOP_60_FRONT, 3 },
+		{ "7.1", DESKTOP_71, 4 }, { "cube", DESKTOP_CUBE, 4 },
+	};
+	for (size_t i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
+		if (strcmp(text, layouts[i].name) == 0) {
+			*layout = layouts[i].layout;
+			*pairs = layouts[i].pairs;
+			return true;
+		}
+	return false;
+}
+
+static bool desktop_map_value(char **cursor, int *value)
+{
+	char *end;
+	errno = 0;
+	long parsed = strtol(*cursor, &end, 10);
+	if (errno || end == *cursor || parsed < -1 || parsed >= N_PLAY)
+		return false;
+	*cursor = end;
+	*value = (int)parsed;
+	return true;
+}
+
+/* sinks.conf has legacy per-pair lines and grouped sink-device lines:
+ *	sink-device NAME LAYOUT [L1 R1 L2 R2 L4 R4]... DESCRIPTION
+ * Empty lines and lines starting with # are skipped. */
 static int nodes_parse_entries(char *text, struct pw_node_cfg *cfg, int max)
 {
 	int n = 0;
@@ -892,7 +950,51 @@ static int nodes_parse_entries(char *text, struct pw_node_cfg *cfg, int max)
 			continue;
 		if (n == max)
 			return -1;
+		if (sscanf(line, "%15s", kind) != 1)
+			return -1;
 		struct pw_node_cfg *c = &cfg[n++];
+		if (strcmp(kind, "sink-device") == 0) {
+			char layout_name[16];
+			unsigned int pairs;
+			char *cursor;
+			if (sscanf(line, "%*15s %63s %15s %n", c->name, layout_name, &off) != 2 ||
+			    off < 0 || !node_name_ok(c->name) ||
+			    !desktop_layout_parse(layout_name, &c->layout, &pairs))
+				return -1;
+			cursor = line + off;
+			c->source = false;
+			c->link = false;
+			c->aggregate = true;
+			c->n_channels = pairs * 2;
+			for (unsigned int pair = 0; pair < pairs; pair++) {
+				for (int mode = 0; mode < 3; mode++) {
+					int left, right;
+					if (!desktop_map_value(&cursor, &left) ||
+					    !desktop_map_value(&cursor, &right) ||
+					    (left < 0) != (right < 0) || (mode == 0 && left < 0))
+						return -1;
+					c->desktop_chan[mode][2 * pair] = (int8_t)left;
+					c->desktop_chan[mode][2 * pair + 1] = (int8_t)right;
+				}
+			}
+			desc = cursor + strspn(cursor, " \t");
+			len = strlen(desc);
+			while (len && (desc[len - 1] == '\r' || desc[len - 1] == ' '))
+				desc[--len] = '\0';
+			if (!node_desc_ok(desc) || len >= sizeof(c->desc))
+				return -1;
+			memcpy(c->desc, desc, len + 1);
+			for (unsigned int channel = 0; channel < c->n_channels; channel++) {
+				int written = snprintf(c->channel_names[channel],
+						       sizeof(c->channel_names[channel]),
+						       "%s Pair %u/audio_in %u", c->desc,
+						       channel / 2 + 1, channel % 2 + 1);
+				if (written < 0 || (size_t)written >=
+						    sizeof(c->channel_names[channel]))
+					return -1;
+			}
+			continue;
+		}
 		if (sscanf(line, "%15s %63s %d %d %d %d %d %d %n", kind, c->name, &ch[0], &ch[1],
 			   &ch[2], &ch[3], &ch[4], &ch[5], &off) != 8 || off < 0)
 			return -1;
@@ -956,7 +1058,11 @@ static int nodes_parse(char *text, struct pw_node_cfg *cfg, int max)
 
 	for (int i = 0; i < n; i++) {
 		struct pw_node_cfg *entry = &entries[i];
-		if (!entry->source && !entry->link) {
+		if (entry->aggregate) {
+			if (out == max)
+				return -1;
+			cfg[out++] = *entry;
+		} else if (!entry->source && !entry->link) {
 			const char *label = strncmp(entry->desc, "ofm:", 4) == 0 ?
 				entry->desc + 4 : entry->desc;
 			if (pairs == MAX_SINK_PAIRS || *label == '\0')
@@ -1125,12 +1231,16 @@ static int args_append(char *args, size_t len, size_t *used, const char *format,
 	return 0;
 }
 
-static const char *desktop_channel_position(unsigned int channels, unsigned int channel)
+static const char *desktop_channel_position(const struct pw_node_cfg *cfg, unsigned int channel)
 {
 	/* Standard layouts let GNOME's speaker test identify the selected stereo pairs. */
 	static const char *const stereo[] = { "FL", "FR" };
 	static const char *const quad[] = { "FL", "FR", "RL", "RR" };
+	static const char *const five_one[] = { "FL", "FR", "FC", "LFE", "SL", "SR" };
 	static const char *const six_zero_front[] = { "FL", "FR", "FLC", "FRC", "SL", "SR" };
+	static const char *const seven_one[] = {
+		"FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR"
+	};
 	static const char *const cube[] = {
 		"FL", "FR", "RL", "RR", "TFL", "TFR", "TRL", "TRR"
 	};
@@ -1140,13 +1250,22 @@ static const char *desktop_channel_position(unsigned int channels, unsigned int 
 		"FLH", "FRH", "TFLC", "TFRC", "TSL", "TSR"
 	};
 
-	if (channels == 2)
+	switch (cfg->layout) {
+	case DESKTOP_STEREO: return stereo[channel];
+	case DESKTOP_QUAD: return quad[channel];
+	case DESKTOP_51: return five_one[channel];
+	case DESKTOP_60_FRONT: return six_zero_front[channel];
+	case DESKTOP_71: return seven_one[channel];
+	case DESKTOP_CUBE: return cube[channel];
+	default: break;
+	}
+	if (cfg->n_channels == 2)
 		return stereo[channel];
-	if (channels == 4)
+	if (cfg->n_channels == 4)
 		return quad[channel];
-	if (channels == 6)
+	if (cfg->n_channels == 6)
 		return six_zero_front[channel];
-	if (channels == 8)
+	if (cfg->n_channels == 8)
 		return cube[channel];
 	return channel < sizeof(extended) / sizeof(extended[0]) ? extended[channel] : NULL;
 }
@@ -1155,7 +1274,7 @@ static int playback_port_name(const struct pw_node_cfg *cfg, unsigned int channe
 			      const char *kind, char *name, size_t size)
 {
 	const char *channel_name = cfg->channel_names[channel];
-	const char *position = desktop_channel_position(cfg->n_channels, channel);
+	const char *position = desktop_channel_position(cfg, channel);
 	char suffix[32], aux[16];
 	int pcm = cfg->desktop_chan[0][channel];
 	snprintf(suffix, sizeof(suffix), "/audio_in %u", channel % 2 + 1);
@@ -1202,23 +1321,24 @@ static int node_args(const struct data *d, const struct pw_node *n, char *args, 
 				c->desc) < 0)
 			return -1;
 		for (unsigned int i = 0; i < c->n_channels; i++) {
-			const char *position = desktop_channel_position(c->n_channels, i);
+			const char *position = desktop_channel_position(c, i);
 			if (position ? args_append(args, len, &used, " %s", position) < 0 :
 				       args_append(args, len, &used, " AUX%u",
 						   i - 22) < 0)
 				return -1;
 		}
 		if (args_append(args, len, &used,
-				" ] capture.props = { node.name = \"ofm\" media.class = Audio/Sink"
-				" node.device-port-name-prefix = \"\" node.channel-names = [") < 0)
+				" ] capture.props = { node.name = \"%s\" media.class = Audio/Sink"
+				" node.device-port-name-prefix = \"\" node.channel-names = [",
+				c->name) < 0)
 			return -1;
 		for (unsigned int i = 0; i < c->n_channels; i++)
 			if (args_append(args, len, &used, " \"%s\"", c->channel_names[i]) < 0)
 				return -1;
 		if (args_append(args, len, &used,
 				" ] }"
-				" playback.props = { node.name = \"ofm.monitor\" node.autoconnect = false"
-				" node.dont-reconnect = true } }") < 0)
+				" playback.props = { node.name = \"%s.monitor\" node.autoconnect = false"
+				" node.dont-reconnect = true } }", c->name) < 0)
 			return -1;
 		return 0;
 	}

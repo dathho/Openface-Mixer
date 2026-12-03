@@ -107,17 +107,20 @@ class RayDATClockTest(WindowCase):
 
 
 class DesktopAudioTest(WindowCase):
-    def test_port_selection_labels_are_smaller_than_menu_choices(self):
+    def test_output_device_names_and_capture_selection_labels(self):
+        from openface_mixer import sinks
         p = self.w.settings
         self.addCleanup(p._desktop_audio_none)
         self.addCleanup(p._desktop_capture_none)
-        p.desktop_audio_actions[2].setChecked(True)
+        if not self.w.st["desktop_endpoints"]:
+            self.w.st["desktop_endpoints"] = sinks.default_endpoints(self.w.dev)
+            p._refresh_desktop_audio_button()
         p.desktop_capture_actions[(0, False)].setChecked(True)
         self.settle()
-        for button, menu in ((p.desktop_audio_btn, p.desktop_audio_menu),
-                             (p.desktop_capture_btn, p.desktop_capture_menu)):
-            self.assertNotEqual(button.text(), "None")
-            self.assertLess(button.font().pixelSize(), menu.font().pixelSize())
+        self.assertIn("Openface Mixer Playback", p.desktop_audio_btn.text())
+        self.assertNotEqual(p.desktop_capture_btn.text(), "None")
+        self.assertLess(p.desktop_capture_btn.font().pixelSize(),
+                        p.desktop_capture_menu.font().pixelSize())
         for action in p.desktop_capture_menu.actions():
             if action.menu():
                 self.assertEqual(action.menu().font().pixelSize(),
@@ -191,7 +194,7 @@ class DesktopAudioTest(WindowCase):
         grid = p.desktop_capture_btn.parentWidget().layout()
         self.assertEqual(grid.itemAtPosition(0, 0).widget().text(), "Hardware inputs")
         self.assertIs(grid.itemAtPosition(0, 1).widget(), p.desktop_capture_btn)
-        self.assertEqual(grid.itemAtPosition(1, 0).widget().text(), "Hardware outputs")
+        self.assertEqual(grid.itemAtPosition(1, 0).widget().text(), "Playback channels")
         self.assertIs(grid.itemAtPosition(1, 1).widget(), p.desktop_audio_btn)
 
     def test_capture_strips_control_independent_recording_gains(self):
@@ -340,39 +343,53 @@ class DesktopAudioTest(WindowCase):
             self.assertNotIn("\nsource ", config.sinks_file(self.w.dev).read_text())
 
     def test_multiple_outputs_create_virtual_sinks_without_hardware_links(self):
-        from PySide6.QtCore import QPoint
-        from openface_mixer import config
+        from PySide6.QtWidgets import QDialog
+        from openface_mixer import config, sinks
         p = self.w.settings
-        menu = p.desktop_audio_menu
-        action = p.desktop_audio_actions[2]
-        self.assertTrue(action.isCheckable())
-        self.assertEqual(self.w.st["desktop_playback"], [0])
-        self.assertEqual(p.desktop_audio_none_action.text(), "None")
-        menu.popup(p.desktop_audio_btn.mapToGlobal(QPoint(0, p.desktop_audio_btn.height())))
-        self.settle()
-        with mock.patch.object(self.w.engine, "reload_sinks") as reload:
-            action.trigger()
-            p.desktop_audio_actions[4].trigger()
-            self.settle()
-        menu.hide()
+        first = self.w.st["desktop_endpoints"][0]
+        second = sinks.new_endpoint("Studio B", "5.1", [2, 4, 6])
+        endpoints = [first, second]
+        with mock.patch("openface_mixer.settings_panel.DesktopEndpointsDialog") as dialog, \
+                mock.patch.object(self.w.engine, "reload_sinks") as reload:
+            dialog.return_value.exec.return_value = QDialog.Accepted
+            dialog.return_value.endpoints = endpoints
+            p._desktop_audio_manage()
 
-        self.assertEqual(self.w.st["desktop_playback"], [0, 2, 4])
+        self.assertEqual(sinks.active_playback_pairs(self.w.st["desktop_endpoints"]),
+                         [0, 2, 4, 6])
         lines = config.sinks_file(self.w.dev).read_text().splitlines()
-        devices = [line for line in lines if line.startswith("sink")]
-        self.assertEqual(len(devices), 3)
-        self.assertTrue(all(line.startswith("sink-unlinked ") for line in devices))
-        self.assertEqual(reload.call_count, 2)
-
-        p.desktop_audio_actions[0].trigger()
-        self.assertEqual(self.w.st["desktop_playback"], [2, 4])
-        self.assertEqual(len([line for line in config.sinks_file(self.w.dev).read_text().splitlines()
-                              if line.startswith("sink")]), 2)
-
-        p.desktop_audio_none_action.trigger()
-        self.assertEqual(self.w.st["desktop_playback"], [])
+        devices = [line for line in lines if line.startswith("sink-device ")]
+        self.assertEqual(len(devices), 2)
+        self.assertTrue(any(line.endswith("Studio B") for line in devices))
+        reload.assert_called_once()
+        p._desktop_audio_none()
         self.assertEqual(p.desktop_audio_btn.text(), "None")
-        self.assertEqual(len([line for line in config.sinks_file(self.w.dev).read_text().splitlines()
-                              if line.startswith("sink")]), 0)
+        self.assertFalse(any(line.startswith("sink-device ")
+                             for line in config.sinks_file(self.w.dev).read_text().splitlines()))
+
+    def test_surround_editor_maps_pairs_and_disable_all_keeps_definitions(self):
+        from PySide6.QtCore import Qt
+        from openface_mixer import sinks
+        from openface_mixer.settings_panel import DesktopEndpointEditor, DesktopEndpointsDialog
+        if not self.w.st["desktop_endpoints"]:
+            self.w.st["desktop_endpoints"] = sinks.default_endpoints(self.w.dev)
+        base = self.w.st["desktop_endpoints"][0]
+        editor = DesktopEndpointEditor(self.w.dev, [base], base)
+        editor.name.setText("Studio A")
+        editor.layout_combo.setCurrentIndex(editor.layout_combo.findData("5.1"))
+        for combo, ch in zip(editor.pair_combos, (0, 2, 4)):
+            combo.setCurrentIndex(combo.findData(ch))
+        endpoint = editor.endpoint()
+        self.assertEqual(endpoint["name"], "Studio A")
+        self.assertEqual(endpoint["layout"], "5.1")
+        self.assertEqual(endpoint["pairs"], [0, 2, 4])
+
+        manager = DesktopEndpointsDialog(self.w.dev, [endpoint])
+        manager._disable_all()
+        self.assertFalse(manager.endpoints[0]["enabled"])
+        self.assertEqual(len(manager.endpoints), 1)
+        manager.items.item(0).setCheckState(Qt.Checked)
+        self.assertTrue(manager.endpoints[0]["enabled"])
 
 
 if __name__ == "__main__":

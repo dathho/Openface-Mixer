@@ -42,13 +42,12 @@ of the engine is the same for all of them.
   the last read it drops to `meter_idle_us`, once a second, only so that `hw_levels` stays
   true (the USB Firefaces ten times a second: their meter request also keeps the device's
   MIDI port awake). The first read of a GUI that comes back wakes the thread at the next tick.
-- The engine creates one virtual PipeWire playback sink with ports for all selected hardware
-  output pairs. PipeWire port paths are `ofm:<name>/audio_in 1` and `audio_in 2`; the sink is
-  with their `ofm:monitor_…` output ports linked to the selected RME playback channels; the
-  sink does not claim default-output priority.
-  Its standard channel positions support GNOME's speaker test; monitor ports supply peak
-  detection. Selecting **None** removes the device. The app writes `sinks.conf` and tells the
-  engine to reload it when the selection changes.
+- The engine creates one PipeWire playback sink per enabled named endpoint. Each endpoint's
+  ordered stereo-pair mapping supplies the channels for its explicit Stereo, Quad, 5.1,
+  6.0 Front, 7.1 or Cube layout. Its `ofm:monitor_…` output ports link to the assigned RME
+  playback channels; the sinks do not claim default-output priority. The app writes each endpoint
+  as one `sink-device` record in `sinks.conf` and tells the engine to reload it when settings
+  change. Disabled endpoints stay in local state but create no PipeWire nodes.
   Selected mono input channels and stereo input pairs become separate `Audio/Source` devices,
   fed through the application-routing filter from the interface's PCM capture ports. They carry
   hardware capture, not DSP submixes, and are removed and restored as channel availability
@@ -215,7 +214,7 @@ app.MainWindow
   it can; the window says once which of the two happened. Everything outside the mix (names,
   control room, remote, device and effect settings) is put back to its default where its type
   or range is wrong, so no file can stop the window from opening. `state["sinks"]` holds
-  desktop port names, `state["desktop_playback"]` holds selected output pairs, and
+  desktop port names, `state["desktop_endpoints"]` holds named playback endpoints, and
   `state["desktop_capture"]` holds selected mono inputs and stereo pairs. A preset slot that is
   damaged shows as empty; the next save keeps that `presets.json` as `presets.json.bak`.
 - **Replacing the mix** (recall, import, reset, restore) goes through `MainWindow.replace_mix`,

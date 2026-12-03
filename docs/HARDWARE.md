@@ -6,8 +6,9 @@ RayDAT (PCIe), and reads
 the RME ARC USB remote.
 
 Openface Mixer controls the interface's hardware mixer. Desktop Audio can optionally expose
-selected output pairs as ports on one virtual Openface playback device in PipeWire, linked
-to the corresponding RME playback channels.
+multiple named PipeWire playback devices with Stereo, Quad, 5.1, 6.0 Front, 7.1 or Cube layouts.
+Their speaker pairs are assigned to PCM playback channels, not directly to physical outputs;
+use the mixer to route those channels to hardware outputs.
 
 # RME Digiface USB
 

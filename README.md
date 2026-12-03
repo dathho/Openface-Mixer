@@ -149,16 +149,17 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   AN 1, 7 and 8, 48V on AN 7–10, and Drive, Limiter and Speaker Emulation on the AN 1
   instrument input.
 - **Input options (Fireface 400):** 48V and gain on AN 1/2, instrument, pad and gain on AN 3/4.
-- **PipeWire desktop audio:** Select **None** or up to 32 hardware output pairs in Settings.
-  On a fresh install, the first mono hardware input and first stereo output pair are selected
-  by default. Selected pairs appear as named ports on one virtual playback device
-  (`ofm:<name>/audio_in 1`,
-  `audio_in 2`, …). Their named `ofm:monitor_…` output ports link to the selected RME
-  playback channels. Their playback-send strips (marked **DA**) appear at the right of the
-  Playback row. Openface does not claim
-  the default output;
-  apps connect when you select this device in GNOME Sound settings. Its named channels support
-  GNOME's speaker test, and the monitor ports in qpwgraph provide its peak detection.
+- **PipeWire desktop audio:** Create separately named playback devices in Settings, each with
+  an independently enabled Stereo, Quad, 5.1, 6.0 Front, 7.1 or Cube layout. Assign a hardware
+  playback-channel pair to each speaker pair; disabled devices retain their settings.
+  On a fresh install, the first stereo playback pair and first mono hardware input are selected
+  by default. The devices' monitor ports connect to the assigned playback channels, whose
+  playback-send strips (marked **DA**) appear at the right of the Playback row. Openface does
+  not claim the default output; select a device in desktop sound settings.
+  These choices are USB or FireWire playback channels, not physical output destinations.
+  Route those channels to the desired physical outputs in the mixer. In particular, the
+  original UFX's USB stream has no dedicated ADAT B playback channels, although its mixer
+  can route other playback channels to the ADAT B outputs.
   Under **Hardware inputs**, select up to 32 mono channels or stereo pairs to expose each as a
   separate desktop recording device. These carry the interface's capture channels, not a DSP
   submix. Each has a **DA M** (mono) or **DA S** (stereo) fader pinned at the right of Hardware
@@ -189,8 +190,9 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 - **Several interfaces:** pick the device in the settings panel. Each has its own mix, presets
   and engine, so a Digiface and a Fireface can run side by side.
 - **Engine lifecycle:** the app starts the engine when it opens. After exit, it keeps running
-  whenever any Desktop Audio output pairs or input devices are selected, keeping them available
-  without active streams. Select **None** for each direction to disconnect them from the hardware.
+  whenever any Desktop Audio playback device is enabled or input devices are selected, keeping
+  them available without active streams. Disable all playback devices and select **None** for
+  inputs to disconnect them from the hardware.
   With either selected, the installed per-device user service starts the engine at login and
   restores the saved mix and Desktop Audio devices; selecting None for both disables login startup.
   Login startup requires the installed systemd user service. A source checkout still runs its own
@@ -298,10 +300,10 @@ still need a tester with the hardware.
    *record* all 32 inputs in apps, switch the Digiface to the **Pro Audio** profile: click
    *Record all inputs* in the settings panel (Digiface only), or pick the profile in your sound
    settings.
-3. In **Settings → Desktop Audio**, check output pairs to add ports to the single virtual
-   Openface playback device, or choose **None** to remove it. The selected ports connect to
-   the corresponding RME playback channels. Under **Hardware inputs**, select mono channels or
-   stereo pairs to expose as desktop recording devices.
+3. In **Settings → Desktop Audio**, manage named playback devices, choose a layout and map
+   its speaker pairs to hardware playback channels. Disable all playback devices when none are
+   needed. Under **Hardware inputs**, select mono channels or stereo pairs to expose as desktop
+   recording devices.
 4. Click an output's name tag (bottom row) to select its submix, then raise input and playback
    faders. Alternatively, click cells in the **Matrix** view.
 
@@ -683,7 +685,7 @@ settings, meters and reconnect behavior before relying on them. See [hardware no
 | `~/.config/openface-mixer/channel-fx-presets.json` | Named EQ and Dynamics presets shared by supported interfaces |
 | `~/.config/openface-mixer/previous-mix.json` | The mix as it was before the last recall, import, reset or workspace load, for *Restore previous mix* (Digiface) |
 | `~/.config/openface-mixer/matrix.bin` | Flattened gain matrix that the engine loads at startup (Digiface) |
-| `~/.config/openface-mixer/sinks.conf` | Selected ports for the single virtual Desktop Audio device |
+| `~/.config/openface-mixer/sinks.conf` | Enabled named Desktop Audio playback devices and recording sources |
 | `~/.config/openface-mixer/ff802/` | The same files for the Fireface 802 (its clock, AES and channel settings are saved in its `state.json` and `matrix.bin`) |
 | `~/.config/openface-mixer/ff802usb/` | The same for the Fireface 802 over USB |
 | `~/.config/openface-mixer/ff800/` | The same for the Fireface 800 |

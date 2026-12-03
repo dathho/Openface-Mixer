@@ -152,6 +152,51 @@ class ListTest(unittest.TestCase):
                       sinks.file_text(entries, self.dig, [0]))
         self.assertEqual(sinks.file_text([], self.dig).count("\n"), 1)
 
+    def test_named_endpoints_validate_layout_mappings_and_disabled_overlap(self):
+        studio = {"id": "studio_a", "name": " Studio   A ", "layout": "5.1",
+                  "pairs": [0, 2, 4], "enabled": True}
+        booth = {"id": "booth", "name": "Booth", "layout": "stereo",
+                 "pairs": [0], "enabled": False}
+        invalid = [
+            {**studio, "id": "studio_a"},
+            {**studio, "id": "bad-id!"},
+            {**studio, "layout": "7.1"},
+            {**studio, "pairs": [0, 2, 2]},
+            {**studio, "enabled": 1},
+        ]
+        endpoints = sinks.checked_endpoints([studio, booth, *invalid], self.dig)
+        self.assertEqual(endpoints, [
+            {"id": "studio_a", "name": "Studio A", "layout": "5.1",
+             "pairs": [0, 2, 4], "enabled": True},
+            {**booth, "name": "Booth"},
+        ])
+        self.assertEqual(sinks.active_playback_pairs(endpoints), [0, 2, 4])
+        conflicting = {**booth, "id": "conflict", "enabled": True}
+        self.assertEqual(len(sinks.checked_endpoints([studio, conflicting], self.dig)), 1)
+
+    def test_named_endpoint_file_keeps_devices_separate_and_none_creates_no_sink(self):
+        studio = {"id": "studio_a", "name": "Studio A", "layout": "5.1",
+                  "pairs": [0, 2, 4], "enabled": True}
+        booth = {"id": "booth", "name": "Booth", "layout": "cube",
+                 "pairs": [6, 8, 10, 12], "enabled": True}
+        text = sinks.file_text([], self.dig, desktop_endpoints=[studio, booth])
+        devices = [line for line in text.splitlines() if line.startswith("sink-device ")]
+        self.assertEqual(len(devices), 2)
+        self.assertIn("sink-device ofm_sink_studio_a 5.1 0 1 0 1 0 1 2 3", devices[0])
+        self.assertTrue(devices[0].endswith("Studio A"))
+        self.assertTrue(devices[1].endswith("Booth"))
+        self.assertEqual(sinks.file_text([], self.dig, desktop_endpoints=[]).count("sink-device"),
+                         0)
+
+    def test_legacy_playback_migration_preserves_pair_count_with_named_layouts(self):
+        self.assertEqual(sinks.migrate_playback([0], self.dig)[0]["layout"], "stereo")
+        self.assertEqual(sinks.migrate_playback([0, 2], self.dig)[0]["layout"], "quad")
+        self.assertEqual(sinks.migrate_playback([0, 2, 4], self.dig)[0]["layout"],
+                         "6.0-front")
+        self.assertEqual(sinks.migrate_playback([0, 2, 4, 6], self.dig)[0]["layout"], "cube")
+        migrated = sinks.migrate_playback([0, 2, 4, 6, 8], self.dig)
+        self.assertEqual(sinks.active_playback_pairs(migrated), [0, 2, 4, 6, 8])
+
     def test_existing_renamed_playback_sink_stays_virtual_only(self):
         entries = sinks.checked([source(2), sink(0, "Renamed")], self.dig)
         self.assertTrue(entries[1]["primary"])
@@ -225,8 +270,9 @@ class StateTest(unittest.TestCase):
     def test_a_missing_or_damaged_list_falls_back(self):
         dev = DEVICES["digiface"]
         self.assertEqual(config.load_state(dev)[0]["sinks"], sinks.default_list(dev))
-        self.assertEqual(config.load_state(dev)[0]["desktop_playback"],
-                         sinks.playback_pairs(dev)[:1])
+        endpoints = config.load_state(dev)[0]["desktop_endpoints"]
+        self.assertEqual(sinks.active_playback_pairs(endpoints), sinks.playback_pairs(dev)[:1])
+        self.assertEqual(endpoints[0]["layout"], "stereo")
         mono, _stereo = sinks.capture_choices(dev)
         self.assertEqual(config.load_state(dev)[0]["desktop_capture"],
                          [{"ch": mono[0][0], "stereo": False}])
@@ -240,14 +286,16 @@ class StateTest(unittest.TestCase):
     def test_selected_playback_ports_are_checked_and_persisted(self):
         dev = DEVICES["digiface"]
         st, _ = config.load_state(dev)
+        st["desktop_endpoints"] = None
         st["desktop_playback"] = [4, 2, 4]
         config.save_state(st, dev)
         loaded, _ = config.load_state(dev)
-        self.assertEqual(loaded["desktop_playback"], [2, 4])
-        self.assertIn("sink-unlinked openface_mixer_play_3_4 2 3", sinks.file_text(
-            loaded["sinks"], dev, loaded["desktop_playback"]))
-        self.assertEqual(config.ready_state({**st, "desktop_playback": [3]}, dev)
-                         ["desktop_playback"], [])
+        self.assertEqual(sinks.active_playback_pairs(loaded["desktop_endpoints"]), [2, 4])
+        self.assertEqual(loaded["desktop_endpoints"][0]["layout"], "quad")
+        config.save_sinks(loaded, dev)
+        self.assertIn("sink-device ofm_sink_", config.sinks_file(dev).read_text())
+        self.assertEqual(sinks.active_playback_pairs(config.ready_state(
+            {**st, "desktop_playback": [3]}, dev)["desktop_endpoints"]), [])
 
     def test_selected_capture_ports_are_persisted_and_written(self):
         dev = DEVICES["ufxfw"]
@@ -278,12 +326,13 @@ class StateTest(unittest.TestCase):
         path = config.sinks_file(dev)
         self.assertEqual(path, config.CONFIG_DIR / "ff802" / "sinks.conf")
         self.assertEqual(path.read_text(), sinks.file_text(
-            sinks.default_list(dev), dev, st["desktop_playback"], st["desktop_capture"]))
+            sinks.default_list(dev), dev, capture_ports=st["desktop_capture"],
+            desktop_endpoints=st["desktop_endpoints"]))
         self.assertFalse(config.save_sinks(st, dev))
-        st["desktop_playback"] = [8]
+        st["desktop_endpoints"] = [sinks.new_endpoint("Second room", "stereo", [8])]
         st["sinks"].append(sink(8))
         self.assertTrue(config.save_sinks(st, dev))
-        self.assertIn("sink-unlinked openface_mixer_ff802_play_9_10 8 9 ", path.read_text())
+        self.assertIn("sink-device ofm_sink_", path.read_text())
         path.write_bytes(b"\xff\xfe")                   # not text: written again
         self.assertTrue(config.save_sinks(st, dev))
         self.assertFalse(config.save_sinks(st, dev))

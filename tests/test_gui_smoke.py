@@ -63,7 +63,7 @@ def exercise(app, w, check):
     w.show()
     pump(app)
     check(all(t.isActive() for t in polls), "a poll did not start again when shown")
-    check(not hasattr(w, "desktop_strip") and hasattr(w.settings, "desktop_audio_menu"),
+    check(not hasattr(w, "desktop_strip") and hasattr(w.settings, "desktop_audio_btn"),
           "the desktop audio output selector is missing")
     # what the other timers do, and every engine state the Status section explains
     w.poll_hw()

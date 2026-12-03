@@ -670,6 +670,28 @@ static void check_nodes_parse(void)
 	check("second channelized monitor port",
 	      strcmp(cfg[0].channel_names[1], "B 6/audio_in 2"), 0);
 	check("utf-8 names", parse("sink a 0 1 0 1 0 1 Openface Müsik\n", cfg, 4), 1);
+	check("two separately named 5.1 and Cube devices",
+	      parse("sink-device ofm_sink_studio 5.1 "
+		    "0 1 0 1 0 1 2 3 2 3 2 3 4 5 4 5 4 5 Studio A\n"
+		    "sink-device ofm_sink_cube cube "
+		    "6 7 6 7 6 7 8 9 8 9 8 9 10 11 10 11 10 11 "
+		    "12 13 12 13 12 13 14 15 14 15 14 15 Studio B\n",
+		    cfg, 4), 2);
+	check("5.1 endpoint has its own sink", cfg[0].aggregate, 1);
+	check("5.1 endpoint layout", cfg[0].layout, DESKTOP_51);
+	check("5.1 endpoint channels", cfg[0].n_channels, 6);
+	check("5.1 endpoint name", strcmp(cfg[0].name, "ofm_sink_studio"), 0);
+	check("5.1 endpoint description", strcmp(cfg[0].desc, "Studio A"), 0);
+	check("5.1 pair mapping", cfg[0].desktop_chan[0][5], 5);
+	check("second endpoint remains separate", strcmp(cfg[1].name, "ofm_sink_cube"), 0);
+	check("cube endpoint layout", cfg[1].layout, DESKTOP_CUBE);
+	struct pw_node named = { .cfg = cfg[0] };
+	char args[16384];
+	struct data desktop = { 0 };
+	node_args(&desktop, &named, args, sizeof(args));
+	check("5.1 speaker positions are explicit",
+	      strstr(args, "audio.position = [ FL FR FC LFE SL SR ]") != NULL, 1);
+	check("named PipeWire node", strstr(args, "node.name = \"ofm_sink_studio\"") != NULL, 1);
 	check("empty: none at all", parse("# nothing\n", cfg, 4), 0);
 	for (int i = 0; i < 32; i++)
 		used += snprintf(text + used, sizeof(text) - used,

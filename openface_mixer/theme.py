@@ -21,7 +21,8 @@ RED = QColor("#ff2a4f")
 TEAL = QColor("#0090b0")
 WARN = QColor("#ffb020")
 ACCENT = CYAN                # selection / submix target
-SOLO = WARN
+MUTE = QColor("#ffda45")
+SOLO = RED
 TEXT = QColor("#d9eef2")
 SOFT = QColor("#9cc7cf")
 DIM = QColor("#7d9299")
@@ -103,33 +104,120 @@ def key_label(text):
     return lbl
 
 
-from PySide6.QtWidgets import QGroupBox  # noqa: E402
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal  # noqa: E402
+from PySide6.QtGui import QPainter, QPen  # noqa: E402
+from PySide6.QtWidgets import QGroupBox, QWidget  # noqa: E402
+
+QWIDGETSIZE_MAX = 16777215
+
+
+def _saved_folds():
+    from .config import load_ui
+    raw = load_ui().get("section_folds")
+    return {k: v for k, v in raw.items() if isinstance(v, bool)} if isinstance(raw, dict) else {}
 
 
 class Section(QGroupBox):
     """A sidebar section: a box whose title is painted as a wide-tracked cyan caption, so it
-    reads as a heading over the section's grey labels (QSS can't track letters)."""
+    reads as a heading over the section's grey labels (QSS can't track letters). Unless
+    collapsible is False, clicking the heading folds the section down to it, as a strip row
+    folds; the mark at the right points down while it is open and right while it is folded.
+    Which sections are folded is remembered by title in ui.json; folded=True is how a
+    section starts until it has been opened."""
 
-    def __init__(self, title="", parent=None):
+    fold_changed = Signal(bool)
+
+    def __init__(self, title="", parent=None, collapsible=True, folded=False):
         super().__init__("", parent)
         self._title = title.upper()
+        self._foldable = bool(title) and collapsible
+        self._collapsed = self._foldable and _saved_folds().get(self._title, folded)
+        self._applied = False        # a saved fold is applied at the first show, once filled
+        self._hidden = []            # the widgets the fold hid, shown again when it opens
+        self._over_head = False
+        if self._foldable:
+            self.setMouseTracking(True)
 
     def title_text(self):
         return self._title
+
+    @property
+    def collapsed(self):
+        return self._collapsed
+
+    def set_collapsed(self, on):
+        on = bool(on) and self._foldable
+        if self._applied and on == self._collapsed:
+            return
+        self._collapsed = on
+        self._applied = True
+        if on:
+            self._hidden = [w for w in self.findChildren(
+                QWidget, options=Qt.FindDirectChildrenOnly) if not w.isHidden()]
+            for w in self._hidden:
+                w.hide()
+            self.setMaximumHeight(px(30))
+        else:
+            for w in self._hidden:
+                w.show()
+            self._hidden = []
+            self.setMaximumHeight(QWIDGETSIZE_MAX)
+        self.updateGeometry()
+        self.update()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self._collapsed and not self._applied:
+            self.set_collapsed(True)
+
+    def _in_head(self, pos):
+        return self._foldable and pos.y() < px(30)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self._in_head(e.position()):
+            self.set_collapsed(not self._collapsed)
+            from .config import save_ui
+            save_ui(section_folds={**_saved_folds(), self._title: self._collapsed})
+            self.fold_changed.emit(self._collapsed)
+        else:
+            super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        over = self._in_head(e.position())
+        if over != self._over_head:
+            self._over_head = over
+            self.setCursor(Qt.PointingHandCursor if over else Qt.ArrowCursor)
+            self.update()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        if self._over_head:
+            self._over_head = False
+            self.unsetCursor()
+            self.update()
+        super().leaveEvent(e)
 
     def paintEvent(self, e):
         super().paintEvent(e)
         if not self._title:
             return
-        from PySide6.QtGui import QPainter
-        from PySide6.QtCore import QRectF, Qt
         p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
         f = font(SANS, 9, QFont.Bold)
         f.setLetterSpacing(QFont.AbsoluteSpacing, px(2.2))
         p.setFont(f)
         p.setPen(CYAN)
-        p.drawText(QRectF(px(14), px(9), self.width() - px(28), px(14)),
+        p.drawText(QRectF(px(14), px(9), self.width() - px(48), px(14)),
                    Qt.AlignLeft | Qt.AlignVCenter, self._title)
+        if not self._foldable:
+            return
+        # the fold mark, drawn as on a strip row's title
+        p.setPen(QPen(QColor("white") if self._over_head else DIM, max(1.0, px(1.5)),
+                      Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        x, y, a, b = self.width() - px(16), px(16), px(3), px(1.5)
+        p.drawPolyline(
+            [QPointF(x - b, y - a), QPointF(x + b, y), QPointF(x - b, y + a)] if self._collapsed
+            else [QPointF(x - a, y - b), QPointF(x, y + b), QPointF(x + a, y - b)])
 
 
 _icon_cache = {}

@@ -1,15 +1,16 @@
 # Openface Mixer
 
 A TotalMix-style mixer and control panel for the **RME Digiface USB**, the
-**RME Fireface 802 and UFX** (FireWire or USB in Class Compliant mode), the **RME Fireface UCX II,
-UFX II, UFX III and UFX+** (USB in Class Compliant mode), the **RME Fireface 800 and 400** (FireWire) and the **RME HDSPe RayDAT,
+**RME Fireface 802** (FireWire, or USB in Class Compliant mode), the **RME Fireface UFX**
+(FireWire or USB in Class Compliant mode), the **RME Fireface UCX II, UFX II, UFX III and UFX+**
+(USB in Class Compliant mode), the **RME Fireface 800 and 400** (FireWire), and the **RME HDSPe RayDAT,
 AIO, AIO Pro and AES** (PCIe) on Linux. [Other TotalMix interfaces](#interfaces-not-supported-yet)
 are not supported yet.
 
 ![Openface Mixer: mixer view with input, playback and output rows, presets and hardware panel](docs/screenshots/mixer.png)
 
 RME's TotalMix only runs on Windows and macOS. Linux streams audio to these interfaces
-(`snd-usb-audio` for the Digiface since kernel 6.12 and the USB Firefaces,
+(`snd-usb-audio` for the Digiface since kernel 6.12 and USB Firefaces,
 `snd-fireface` for the 802, UFX, 800 and 400 over FireWire, `snd-hdspm` or `snd-hdspe` for the HDSPe
 cards), but nothing gave them the TotalMix workflow. Openface Mixer drives the interface's own
 DSP mixer, over USB or FireWire on the Firefaces and the Digiface and through the kernel driver
@@ -24,11 +25,14 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   presets, control room, device and effect settings, and the meter and ARC key options.
   *Load workspace* checks the whole file before it changes anything, keeps the mix it replaces
   for *Restore previous mix* and reopens the window. A workspace for another interface is
-  refused. Solo, the network remote's settings and the desktop outputs and inputs are not part
-  of a workspace.
+  refused. Solo, the network remote's settings, and Desktop Audio selection/names are local
+  settings rather than workspace contents.
 - **UI scale:** the settings panel scales the whole window from 80% to 200%, on top of the
   desktop's display scale. The window is laid out larger or smaller (not rasterised and
-  stretched), so it stays sharp at every scale, and the change applies right away.
+  stretched), so it stays sharp at every scale, and the change applies right away. The Settings
+  panel is a frameless slide-out flush with the mixer (it follows the mixer and stays aligned
+  after a scale change). Double-click its header to make it a separate, display-height window;
+  double-click again to dock it.
 - **Fader groups:** 4 groups that move together relatively. Hold Shift to move one fader alone.
 - **Mute and solo groups like TotalMix:** 4 of each, switched with **MUTE 1–4** and **SOLO 1–4**
   at the end of the Hardware Inputs title. A mute group mutes its channels in the submix they
@@ -40,7 +44,8 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   **Cue** on an output plays its mix on Main Out.
 - **Channel strips:** compact, laid out like Pro Tools: name tag on top, pan with its value,
   solo, mute, stereo link, fader with its scale beside the peak meter, and level and peak
-  readouts at the bottom. The Hardware Outputs row holds the output master faders.
+  readouts at the bottom. Active Mute buttons are yellow and active Solo buttons are red,
+  including group and global controls. The Hardware Outputs row holds the output master faders.
 - **Channel names, colours and icons like TotalMix:** right-click a strip → *Rename…* to give
   it your own name, *Color* to pick a colour for its name tag, and *Icon* for one of some fifty
   instrument, studio and device icons on the tag (all saved per device). *Custom channel
@@ -76,39 +81,127 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   Inst on inputs AN 9–12, and level on outputs AN 1–8.
 - **Channel settings (Fireface UCX II):** phase invert on every channel, gain on AN 1–8, 48V on
   AN 1/2, level on AN 3–8, Hi-Z on AN 3/4, and level on outputs AN 1–6 and the phones.
-- **Channel settings (Fireface UFX family):** phase invert, analog input gain and reference
-  levels, microphone phantom power, Hi-Z and Autoset, and analog output reference levels.
+- **Channel settings (Fireface UFX and UFX II):** phase invert, input gain/reference levels,
+  microphone phantom power, Hi-Z and Autoset, plus analog output levels.
+  The UFX III provides the same controls across its analog inputs and outputs, and the UFX+
+  exposes its supported analog levels and microphone options.
+  On UFX, UFX II and UFX III, each input's **⚙** next to Mute opens settings with Stereo, FX Send, and,
+  for AN 9–12, Gain, 48V and Inst. UFX II and III also have Gain on AN 1–8; on the original
+  UFX those inputs have reference levels instead. Linked inputs also have Width: 1 is stereo,
+  0 sums to mono, and −1 swaps sides. Width affects mixer routing across submixes, not the
+  hardware FX send. Stereo changes close the popout; reopen it on the resulting strip.
+  Playback strips also have a **⚙** with Stereo and linked-pair Width. The original UFX has
+  playback FX Send there; UFX II and III playback FX Send is not yet supported.
+  Output settings include phase, analog reference levels and FX Return. On UFX II and III,
+  input FX Send and output FX Return values are unknown and left untouched until set in the app;
+  only input sends set in the app follow mute and solo. Editing a linked pair sets both channels.
+  These FX controls still need hardware verification. Output strips remain stereo pairs; independent
+  mono outputs and submixes are not yet supported.
+  At the bottom of each input and playback strip, the output button shows the destination that
+  strip's fader and pan control. Open it to select a different output for that strip or check
+  its sends on and off. The selected output name is bold and green when its send is enabled.
+  Enabling a send restores its last level, or starts at −60 dB if no level is known. The list
+  uses custom output names and includes hidden outputs; mirrored outputs share
+  their source's sends. Selecting an output in the global submix selector resets all strips to
+  that output. Solo remains in the globally selected submix. This selector controls hardware
+  outputs.
+  In the settings' **Global** section, **Mute** and **Solo** indicate active channel or group mutes and solos.
+  Switch either off to clear those selections temporarily, then on to restore them. The remembered
+  selections last for this session until the mix is replaced or another active selection is
+  cleared; solos are restored only on visible channels. The **Reverb** and **Delay** buttons
+  independently switch and indicate the global effects; **FX controls…** opens separate floating
+  Reverb and Delay windows, initially aligned
+  with the input and playback rows. Closing one leaves the other open; use **FX controls…** again
+  to reopen it. **FX presets** stores or recalls ten named presets containing both effects and the
+  supported channel FX sends and returns.
+  Each compact input, playback and output strip has an **FX** switch and a short send/return fader.
+  Enabling a level restores its last value or starts at −60 dB. UFX II/III playback FX controls
+  are disabled because their mapping is not established. On those models **FX?**, the effect
+  windows, and **?** on the global buttons identify unknown hardware settings; the app leaves
+  them untouched until set. Enabling an effect sends its displayed parameters. A preset with
+  unknown values warns on recall and leaves those hardware values unchanged. UFX+ input FX Send
+  and output FX Return are also available. These controls need hardware verification.
 - **TotalMix FX effects (Fireface 802, original UFX and UCX II):** the **EQ** and **D** buttons on every
   hardware input and output strip open TotalMix's EQ panel (Low Cut and a 3-band parametric EQ
   with its response curve) and Dynamics panel (compressor, expander and Auto Level); they light
-  while an effect is on. A panel opens inside the row, right of its strip: the strips after it
-  move right and the row scrolls, and several strips can have their panels open at once. A
-  second click on the button closes it. **FX** in the top bar (Ctrl+E) opens Reverb and Echo at
-  the end of the outputs row, fed by the **FX Send** in each input and playback channel's
-  settings and heard through each output's **FX Return**. A muted channel, or one left out by a solo, sends nothing to the reverb and echo, and
+  while an effect is on. Each opens a floating window; several can be open at once, and a
+  second click on the button closes it. Each window's **Presets** menu stores, recalls, replaces
+  or deletes named presets. EQ and Dynamics have separate, expandable lists shared across
+  channels and supported interface models, including their on/off switches. If a preset uses
+  settings unavailable on the target model, the app shows the adjustments and asks before
+  applying them. **Reset** restores that window's controls to their model defaults and switches
+  its effects off, without changing the other window. EQ bands 1, 2 and 3 use red, green and
+  blue controls and matching frequency markers on the overall response curve. In Dynamics, red controls are for
+  compression and green for expansion. The transfer curve is red above the compressor threshold,
+  green below the expander threshold and blue between them. A dot follows the channel peak meter
+  along the curve; it is an estimate, not a
+  dynamics gain-reduction reading. Output meters may be post-fader. UFX II and III channel
+  EQ and Dynamics are not yet available because their
+  hardware mappings are unverified. **FX** in the top bar (Ctrl+E) opens Reverb and Echo at
+  the end of the outputs row on the 802 and UCX II; on the UFX it opens the separate windows
+  described above. They are fed by the **FX Send** in each input and playback channel's settings
+  and heard through each output's **FX Return**. A muted channel, or one left out by a solo, sends nothing to the reverb and echo, and
   a stereo pair uses its left channel's effects on both sides. On the UCX II the outputs also have **Room EQ** (delay, volume calibration and 9
   bands, in a window of its own) and inputs AN 1–4 **Autoset**. Right-click a strip → *Copy effects* / *Paste effects*
   to reuse settings.
 
-  ![EQ and Dynamics open in the inputs row beside a UCX II input strip, Reverb and Echo at the end of the outputs row](docs/screenshots/effects.png)
 - **Input options (Fireface 800):** the ⚙ on inputs AN 1 and AN 7–10: front or rear jack on
   AN 1, 7 and 8, 48V on AN 7–10, and Drive, Limiter and Speaker Emulation on the AN 1
   instrument input.
 - **Input options (Fireface 400):** 48V and gain on AN 1/2, instrument, pad and gain on AN 3/4.
-- **Desktop outputs and inputs:** right-click a playback strip → *Add desktop output…* for a
-  stereo sink on that pair ("Openface Music" on playback 3/4), or an input strip → *Add desktop
-  input…* for a mono or stereo source a chat app can record from. Rename or remove them from the
-  same menu.
+- **PipeWire desktop audio:** Select **None** or up to 32 hardware output pairs in Settings.
+  On a fresh install, the first mono hardware input and first stereo output pair are selected
+  by default. Selected pairs appear as named ports on one virtual playback device
+  (`ofm:<name>/audio_in 1`,
+  `audio_in 2`, …). Their named `ofm:monitor_…` output ports link to the selected RME
+  playback channels. Their playback-send strips (marked **DA**) appear at the right of the
+  Playback row. Openface does not claim
+  the default output;
+  apps connect when you select this device in GNOME Sound settings. Its named channels support
+  GNOME's speaker test, and the monitor ports in qpwgraph provide its peak detection.
+  Under **Hardware inputs**, select up to 32 mono channels or stereo pairs to expose each as a
+  separate desktop recording device. These carry the interface's capture channels, not a DSP
+  submix. Each has a **DA M** (mono) or **DA S** (stereo) fader pinned at the right of Hardware
+  Inputs, controlled by the **Cntrl Rm** display toggle. The fader changes that device's recording
+  level on both its desktop device and its duplex-block ports, independently of other selections
+  and of hardware monitoring. Its bottom selector changes its hardware input without disconnecting
+  applications; multiple devices can use the same source with independent gains. The device keeps
+  its original name, which is also the selection shown in Settings. Its meter shows the hardware
+  level before this gain. Input devices
+  disappear at sample rates where their channels are unavailable.
+  The same selections also appear in a separate **Openface Mixer** PipeWire block.
+  Its `ofm:capture/…` outputs and `ofm:playback/…` inputs can be connected to applications.
+  Playback input names include the selected pair, individual PCM channel and speaker position,
+  for example `ofm:playback/B 5 27:FL`. This leaves room for custom 5.1/7.1 output
+  configurations. Capture ports use concise channel labels too, such
+  as `ofm:capture/AN 9:MONO`. In qpwgraph, the engine automatically connects the
+  matching `ofm:hardware_capture/…` and `ofm:hardware_playback/…` ports to the interface.
+  The Desktop Audio sink's monitor ports also connect to the interface. These are PCM
+  hardware channels, not DSP submixes. Ports whose hardware channels are unavailable at the current rate remain visible
+  but unlinked. Application links are manual: adding or removing devices rebuilds the routing block
+  and disconnects them, and PipeWire restarts also remove them. Reloading an unchanged selection
+  preserves existing links. The GNOME devices remain separate.
+  The **Desktop Audio** lamp under **Settings → Status** reports hardware link status; hover over
+  it for each selected input and output. Outputs count as linked when both the desktop device
+  and Routing block connect to the hardware; inputs count when the Routing block connects.
 - **PipeWire's sample rate and buffer** at the end of the Clock box: Auto, or a rate from 44.1
   to 192 kHz and a buffer from 32 to 2048 frames.
 - **Several interfaces:** pick the device in the settings panel. Each has its own mix, presets
   and engine, so a Digiface and a Fireface can run side by side.
-- **Always on:** the mix keeps running with the window closed. A small engine service restores
-  it at login.
+- **Engine lifecycle:** the app starts the engine when it opens. After exit, it keeps running
+  whenever any Desktop Audio output pairs or input devices are selected, keeping them available
+  without active streams. Select **None** for each direction to disconnect them from the hardware.
+  With either selected, the installed per-device user service starts the engine at login and
+  restores the saved mix and Desktop Audio devices; selecting None for both disables login startup.
+  Login startup requires the installed systemd user service. A source checkout still runs its own
+  engine while the app is open; login uses the installed engine. Application routing links remain
+  the responsibility of PipeWire or a graph manager such as qpwgraph. If login startup reports a
+  static service, update the installation to install the current service unit.
 
 > **How mixing works:** Openface Mixer drives the interface's own DSP mixer (over USB on the
 > Digiface, over FireWire or USB MIDI on the Firefaces, through `snd-hdspm` or `snd-hdspe` on the HDSPe cards), like TotalMix, so input monitoring has no added latency and the mix keeps running in the
-> interface even with the computer idle. There is no software mixing. See
+> interface even with the computer idle. Desktop Audio's optional recording gains are applied
+> in software. See
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/HARDWARE.md](docs/HARDWARE.md).
 
 ### Matrix view
@@ -125,8 +218,8 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 - The Digiface USB on its standard firmware, **not** Class Compliant mode. Its Class Compliant
   firmware has no hardware mixer (no TotalMix), so there is nothing for Openface Mixer to
   control; switch back with RME's Firmware Update Tool (Windows or macOS)
-- PipeWire with WirePlumber, for the desktop outputs and inputs and the PipeWire rate and buffer
-  settings. The hardware mixer works without it (under JACK alone, for example)
+- PipeWire with WirePlumber for PipeWire's rate and buffer settings. The hardware mixer works
+  without it (under JACK alone, for example)
 - Python 3.10+ with PySide6
 - libusb 1.0 and udev rules for the Digiface and FireWire access (installed by `make install`)
 - Build tools: a C compiler, `pkg-config`, and the libpipewire development headers
@@ -157,12 +250,13 @@ make install
 ```
 
 This installs to `~/.local` (or `make install PREFIX=/somewhere/else`), adds **Openface Mixer**
-to your app menu and installs the engine's user services. An interface's engine is switched on
-for every login the first time Openface Mixer sees that interface, so there is no engine or
-playback sink for hardware you don't have.
+to your app menu and installs the engine's user services. The services are started on demand by
+the app and enabled at login for devices with Desktop Audio selections. Installing an update
+restores services for existing selections; after a package upgrade, open each configured device
+in the app once to enable its service.
 
-Remove it with `make uninstall` (with the same `PREFIX=` if you gave one). That also removes
-the *Start at login* entries. The udev rules belong to root, so it prints the one command that
+Remove it with `make uninstall` (with the same `PREFIX=` if you gave one). The udev rules belong
+to root, so it prints the one command that
 removes them. Mixes and presets stay.
 
 On Arch, [packaging/aur](packaging/aur) has a recipe for a system package
@@ -204,14 +298,10 @@ still need a tester with the hardware.
    *record* all 32 inputs in apps, switch the Digiface to the **Pro Audio** profile: click
    *Record all inputs* in the settings panel (Digiface only), or pick the profile in your sound
    settings.
-3. To send desktop audio through the mixer, select **Openface Mixer Playback** as your output
-   device. It feeds playback channels 1/2. For more, right-click a playback strip → *Add desktop
-   output…*: the sink you name ("Music" shows as **Openface Music**) feeds that pair, so
-   each app can have its own fader. *Add desktop input…* on an input strip makes a source apps
-   can record from. Status → *Desktop audio* says whether they are linked; its tooltip lists
-   them. One on a channel the interface lacks at the current sample rate is left out and comes
-   back at a rate that has it. A DAW can still use the interface's own channels (playback
-   channel *n* = output *n*) through qpwgraph or Helvum.
+3. In **Settings → Desktop Audio**, check output pairs to add ports to the single virtual
+   Openface playback device, or choose **None** to remove it. The selected ports connect to
+   the corresponding RME playback channels. Under **Hardware inputs**, select mono channels or
+   stereo pairs to expose as desktop recording devices.
 4. Click an output's name tag (bottom row) to select its submix, then raise input and playback
    faders. Alternatively, click cells in the **Matrix** view.
 
@@ -255,19 +345,19 @@ runs at.
 | Copy or clear a channel's sends | Right-click an input or playback strip → *Copy sends*, *Paste sends from …* or *Clear sends…* |
 | Trim | **Trim** at the end of the Hardware Inputs title: a fader moves all of its channel's sends by the same amount, in every submix. Sends that are off stay off |
 | Cue | **Cue** on an output strip: hear that output's mix on Main Out. Press it again, or another output's, to end it |
-| Desktop output or input | Right-click a playback strip → *Add desktop output…*, or an input strip → *Add desktop input…*. The same menu renames or removes it |
+| Desktop audio | Select hardware inputs and output pairs under **Settings → Desktop Audio** |
 | Rename a channel | Double-click its name, or right-click the strip → *Rename…* (empty = standard name). Settings → Display → *Custom channel names* toggles custom / standard names |
 | Fold a row | Click the row's title (or Tab to it and press Space or Enter). Click again to unfold. In a folded row of inputs or playback channels, a click on a name unfolds it too |
 | Hide channels | Right-click a strip → *Hide channel*, or Settings → Display → *Show*: untick a channel group. Right-click empty mixer space to bring hidden ones back |
 | Matrix | Click an empty cell for 0 dB, drag up or down to set its level, double-click or Delete to clear it. Scrolling moves the grid; Ctrl + scroll changes a level. Arrow keys move the selection, Enter types a level |
 | Mixer / Matrix view | Ctrl+1 / Ctrl+2 |
-| Effects (802, UCX II) | **EQ** / **D** on a strip open its panel in the row, and close it again; **FX** or Ctrl+E for Reverb and Echo. Knobs: drag or scroll (Shift = fine), double-click for the default, right-click or Enter to type a value. Esc or Ctrl+W closes a panel |
-| Show or hide settings | Ctrl+, (or the gear). The window reopens at its last size, with the settings open or closed as you left them |
+| Effects (802, original UFX, UCX II) | **EQ** / **D** on a strip open or close floating windows; **Reset** restores defaults and switches off that window's effects. **FX** or Ctrl+E opens Reverb and Echo. Knobs: drag or scroll (Shift = fine), double-click for the default, right-click or Enter to type a value. Esc or Ctrl+W closes a panel |
+| Show or hide settings | Ctrl+, (or the gear). Settings open in a separate window without reducing the mixer, follow it when moved, and return beside it when reopened. The mixer reopens at its last size, with settings open or closed as you left them |
 
 ### Keyboard shortcuts
 
 The same list is in the app: **Keyboard shortcuts** at the bottom of the settings, then
-**Show**. The effects are on the Fireface 802 and UCX II.
+**Show**. The effects are on the Fireface 802, original UFX and UCX II.
 
 | Where | Keys | What they do |
 | --- | --- | --- |
@@ -312,6 +402,28 @@ running, a command other than `--show` does nothing, so a hotkey never opens a w
 surprise: it prints why and exits with status 1.
 
 ### Control room and ARC USB
+
+At the right of **Hardware Outputs**, the **Control Room** section has Main Out, Speaker B and
+Phones strips that mirror the assigned hardware output controls and meters, with the assigned
+destination shown below each fader. Assigned outputs are hidden from the ordinary Hardware
+Outputs strips, even when the Control Room section is hidden; they remain available in the
+matrix and submix selector.
+Their channel settings, including FX Return where supported, remain accessible from the Control
+Room strip. Speaker B uses Main Out's fader and mute, as it does when switched on. Choose
+**None** for an assignment in the settings to hide its strip; Phones
+can also have several pairs, or be cleared with **None**. Without Main Out, its monitoring
+switches and Recall are inactive; Phones and Talkback continue to work. Use **Display → Show →
+Cntrl Rm** to show or hide the section without changing its routing.
+
+Selected Desktop Audio playback pairs also have **DA** strips pinned at the right of the
+Playback row. These mirror the playback source strips: their faders and pan control the send
+to the selected output submix, not the output master or recording level. The destination
+button can select another submix for a strip. Stereo linking follows the playback row;
+unavailable ports disappear until the sample rate permits them. The **Cntrl Rm** display toggle
+also shows or hides these strips. Selecting a Desktop Audio playback pair does not add a
+Control Room output strip; its hardware output remains in the Hardware Outputs row unless
+assigned to Main Out, Speaker B or Phones. As with other source strips, solo is cleared if neither
+view shows that channel. Each pinned section scrolls horizontally when needed.
 
 The **Control Room** box in the settings panel has TotalMix's monitoring switches. They act on
 the output pair set as **Main Out** and are not part of presets:
@@ -376,16 +488,14 @@ change. Writing to either channel of a linked pair changes both. Phase, EQ, dyna
 TotalMix's global mute have no equivalent and are ignored.
 
 Anyone who can reach the port can change the mix while the remote is on, so only turn it on in
-a network you trust. To keep the mixer, the ARC USB and the remote running without a window,
-tick **Start at login, no window**, or run `openface-mixer --background --device <key>`. Opening
-Openface Mixer again for that device shows the window, and closing it only hides it; **Ctrl+Q**
-quits. It stays that way after an update restart, a new UI scale or a switch to another device.
-Each device has its own window and login entry, so two interfaces can run side by side.
+a network you trust. The remote works only while Openface Mixer is running. You can start the
+app without showing its window with `openface-mixer --background --device <key>`; it is not
+configured to start at login.
 
-A mixer started this way has an icon in the system tray: click it to show or hide the window,
-right-click it for Dim, Mute main out, the presets and Quit. The icon gets a cyan dot while Dim
+A mixer started in the background has an icon in the system tray: click it to show or hide the
+window, right-click it for Dim, Mute main out, the presets and Quit. The icon gets a cyan dot while Dim
 or the main out mute is on, and is greyed with a red dot while the engine is stopped or the
-interface can't be used. **Tray icon**, below Start at login, can show it **Always** (closing the
+interface can't be used. **Tray icon** can show it **Always** (closing the
 window then only hides it, for any mixer) or **Never**. On a desktop without a tray (GNOME without
 an extension) nothing changes.
 
@@ -394,10 +504,9 @@ an extension) nothing changes.
 Connect the 802 over **FireWire** or **USB**. Openface Mixer opens the connected interface, or
 pick it under **Device** in the settings panel: **RME Fireface 802** is the FireWire connection
 (`openface-mixer --device ff802`), **RME Fireface 802 (USB)** the USB one
-(`openface-mixer --device ff802usb`). The first time the GUI finds the 802, it enables the device's
-engine (`openface-mixer-engine@ff802` or `@ff802usb`), which then restores the 802's mix at every
-login. Its playback sink is called **Openface Mixer Playback (Fireface 802)** or **(Fireface 802
-USB)**. The two connections keep separate mixes.
+(`openface-mixer --device ff802usb`). The app starts the selected engine on demand; the two
+connections keep separate mixes. Selected Desktop Audio pairs appear as ports on one virtual
+device, linked to the selected RME playback channels.
 
 Over USB, Linux runs the 802 only in **Class Compliant mode** (switch it on at the 802, see its
 manual). There the mixer is controlled through the 802's second USB MIDI port, the way RME's
@@ -423,12 +532,65 @@ ADAT) are in the mix. Openface Mixer sets the UCX II's *CC Mix* option to TotalM
 mixer is what you hear, and, as on the 802, sends the effects as set in Openface Mixer (channel
 effects, room EQ, reverb and echo; all off until you switch them on). The MIDI port rule of the 802 applies, and don't run oscmix alongside it.
 
+### Fireface UFX III
+
+The UFX III works over USB in Class Compliant mode; choose **RME Fireface UFX III** under
+**Device** (or run `openface-mixer --device ufx3`). At 44.1/48 kHz it exposes 94 input,
+playback and output channels; at 88.2/96 kHz it exposes 54, and at 176.4/192 kHz it exposes 34.
+Its mixer register mapping and channel settings are based on the public oscmix UFX III mapping.
+They have not yet been validated on a physical UFX III, so confirm routing and levels with
+monitor volumes low before relying on them.
+
+### Fireface UFX+
+
+Use **RME Fireface UFX+** or `openface-mixer --device ufxplus` with USB in Class
+Compliant mode. With the interface disconnected, select SETUP/REV → Options →
+Hardware/Diagnosis → Interface Mode → CC, then connect USB. Thunderbolt is not supported.
+
+The DSP has 94 physical inputs and outputs at single speed, including MADI; fewer digital
+channels are available at higher rates. USB audio is separate: the interface offers 12- and
+24-channel alternate settings. The virtual Openface playback device links selected channels
+when the corresponding USB audio ports are available.
+
+The USB control protocol does not provide complete routing readback. On startup and reconnect,
+Openface Mixer writes its saved mix (or its default direct playback mix) and channel settings
+to the hardware; its display is not a readback of routes set elsewhere. Don't run another mixer
+at the same time. Input FX sends, output FX returns and global Reverb/Delay are available;
+playback FX sends, channel EQ/Dynamics and Room EQ are not yet exposed for UFX+.
+
+This implementation has not been tested with a physical UFX+. Start with monitor levels low
+and confirm port selection, routing, settings, meters and reconnect behavior before relying on it.
+
+### Fireface UFX and UFX II over USB
+
+The original UFX and UFX II work over USB in Class Compliant mode; choose **RME Fireface UFX**
+or **RME Fireface UFX II** under **Device**, or run `openface-mixer --device ufx` and
+`openface-mixer --device ufx2`. The engine uses each model's own USB MIDI control port and
+register map. At single speed their DSP mixer has 30 hardware inputs and outputs, while USB
+playback exposes 22 channels; available ADAT channels decrease at higher rates.
+
+These mappings follow the public [oscmix device implementations](https://github.com/huddx01/oscmix)
+and the UFX II's published USB descriptors. They have not yet been verified with Openface Mixer
+on physical units. Start with monitoring levels reduced and confirm routing, gain, faders, meters
+and reconnect behavior before relying on them.
+
+### Fireface UFX over FireWire
+
+For FireWire, select **RME Fireface UFX (FireWire)** or run
+`openface-mixer --device ufxfw`. The Linux `snd-fireface` driver streams 30, 22 or 14 channels
+per direction as the sample rate increases; the mixer uses the same later-family FireWire
+protocol as the 802. The FireWire settings panel exposes the clock, AES input, Optical 2 output,
+AES output status and word-clock rate; Optical 1 output selection remains USB-only.
+
+Initial FireWire UFX startup and preliminary tests were promising, but thorough testing remains
+pending. Start with monitoring levels low and confirm routing, levels and effects before relying
+on them.
+
 ### Fireface 800
 
 The 800 works the same way: connect it over **FireWire**, pick **RME Fireface 800** under
-**Device** (or run `openface-mixer --device ff800`), and its engine
-(`openface-mixer-engine@ff800`) restores the mix at every login. Its playback sink is called
-**Openface Mixer Playback (Fireface 800)**. All 28 inputs (AN 1–10, S/PDIF, ADAT 1 and 2), 28
+**Device** (or run `openface-mixer --device ff800`). Its engine starts when the app opens.
+All 28 inputs (AN 1–10, S/PDIF, ADAT 1 and 2), 28
 playback channels and 28 outputs (AN 1–8, phones PH 9/10, S/PDIF, ADAT 1 and 2) are in the mix.
 
 The 800's settings can't be read back, except the clock source and the S/PDIF and optical
@@ -449,17 +611,17 @@ snd-firewire-ctl-services does.
 ### HDSPe RayDAT, AIO, AIO Pro and AES
 
 Pick the card under **Device** (or run `openface-mixer --device raydat`, `aio`, `aiopro` or
-`aes`), and its engine (`openface-mixer-engine@raydat` and so on) restores the mix at every
-login. Everything below about the RayDAT applies to all four; their channels are:
+`aes`); its engine starts when the app opens. Everything below about the RayDAT applies to all
+four; their channels are:
 
 - **RayDAT:** 36 channels, see below.
 - **AIO and AIO Pro:** analog AN 1/2, phones PH L/R (outputs), AES, S/PDIF and ADAT (8, 4 or 2
   channels by speed). The optional AI4S/AO4S extension boards (analog 3–6) aren't in the mix
-  yet. The playback sink feeds AN 1/2.
-- **AES:** AES 1–16 at every speed. The playback sink feeds AES 1/2.
+  yet. The first playback pair is AN 1/2.
+- **AES:** AES 1–16 at every speed. The first playback pair is AES 1/2.
 
-On the RayDAT, pick **RME HDSPe RayDAT** under **Device** (or run `openface-mixer --device raydat`), and its engine
-(`openface-mixer-engine@raydat`) restores the mix at every login. All 36 inputs, 36 playback
+On the RayDAT, pick **RME HDSPe RayDAT** under **Device** (or run `openface-mixer --device raydat`).
+Its engine starts when the app opens. All 36 inputs, 36 playback
 channels and 36 outputs are in the mix, in the card's own order as in TotalMix: AES, S/PDIF,
 then ADAT 1–4 (`A1 1` … `A4 8`; 20 channels at 88.2/96 kHz, 12 at 176.4/192 kHz). Both drivers
 start with the mixer silent, so nothing plays until Openface Mixer (or another mixer) has set
@@ -481,8 +643,8 @@ Which driver the card needs depends on its age:
   optical S/PDIF out, the internal ADAT boards (AEB/TEB) and track marker options that its
   configuration tool, hdspeconf, has.
 
-The **Openface Mixer Playback (RayDAT)** sink feeds the driver's first two playback channels,
-which are ADAT 1 channels 1/2 (`A1 1/2`), not AES. The card has no output faders of its own, so
+The driver's first two playback channels are ADAT 1 channels 1/2 (`A1 1/2`), not AES. The card
+has no output faders of its own, so
 the output masters are folded into every send, as TotalMix does on this card. A send and its
 output's level can add up to +6 dB at most; a fader held there shows its level in red. The clock and
 S/PDIF settings are the driver's ALSA controls, which Openface Mixer reads and writes live; they
@@ -498,7 +660,7 @@ engine keys are `ufx`, `ufx2`, `ufx3`, and `ufxplus`. The UFX+ does not support 
 UFX and UFX II have 30 hardware inputs and outputs at single speed, with 22 USB playback
 channels. UFX III has 94 channels in each direction at single speed, 54 at double speed, and 34
 at quad speed. UFX+ has 94 hardware inputs and outputs at single speed, including MADI, but its
-desktop sinks and sources are limited to the first 12 USB channels because the selected USB
+Desktop Audio is limited to the first 12 USB channels because the selected USB
 alternate setting cannot yet be detected. Playback strips 13–24 require the 24-channel setting.
 
 The original UFX provides 802-style effects controls. UFX II, III and + channel effects and
@@ -518,9 +680,10 @@ settings, meters and reconnect behavior before relying on them. See [hardware no
 | `~/.config/openface-mixer/state.json.bak` | The save before the current one, loaded if `state.json` can't be read (Digiface) |
 | `~/.config/openface-mixer/presets.json` | The 8 preset slots (Digiface) |
 | `~/.config/openface-mixer/presets.json.bak` | Only after a `presets.json` that could not be read in full: that file as it was, kept when the presets are next saved (Digiface) |
+| `~/.config/openface-mixer/channel-fx-presets.json` | Named EQ and Dynamics presets shared by supported interfaces |
 | `~/.config/openface-mixer/previous-mix.json` | The mix as it was before the last recall, import, reset or workspace load, for *Restore previous mix* (Digiface) |
 | `~/.config/openface-mixer/matrix.bin` | Flattened gain matrix that the engine loads at startup (Digiface) |
-| `~/.config/openface-mixer/sinks.conf` | The desktop outputs and inputs, written by the app for the engine (Digiface) |
+| `~/.config/openface-mixer/sinks.conf` | Selected ports for the single virtual Desktop Audio device |
 | `~/.config/openface-mixer/ff802/` | The same files for the Fireface 802 (its clock, AES and channel settings are saved in its `state.json` and `matrix.bin`) |
 | `~/.config/openface-mixer/ff802usb/` | The same for the Fireface 802 over USB |
 | `~/.config/openface-mixer/ff800/` | The same for the Fireface 800 |
@@ -529,7 +692,6 @@ settings, meters and reconnect behavior before relying on them. See [hardware no
 | `~/.config/openface-mixer/raydat/`, `aio/`, `aiopro/`, `aes/` | The same for the HDSPe cards |
 | `~/.config/openface-mixer/device` | The device the GUI opened last |
 | `~/.config/openface-mixer/ui.json` | Window (UI) scale and size, the Updates choices, the meter options, the ARC USB keys and the Tray icon setting, shared by all devices |
-| `~/.config/autostart/openface-mixer-<device>.desktop` | Starts that device's Openface Mixer at login without a window (when ticked), one file per device |
 | `~/.cache/openface-mixer/engine-<device>.log` | Engine log (only when started without systemd) |
 
 ## Development
@@ -545,13 +707,39 @@ make help     # list all targets
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first.
 Hardware notes are in [docs/HARDWARE.md](docs/HARDWARE.md).
 
+### Standalone routing prototype
+
+The earlier standalone prototype is separate from the integrated engine routing block. It
+requires JACK development files and a running JACK server, such as PipeWire's JACK
+compatibility layer. The isolated test also needs `pipewire`, `wireplumber`, `dbus-daemon`,
+and `pw-cat`. Build and run it from the checkout:
+
+```sh
+make routing-prototype
+./engine/openface-routing-prototype        # two capture and playback channels
+./engine/openface-routing-prototype 8      # eight channels in each direction
+make test-routing-prototype               # isolated PipeWire signal-path test
+```
+
+In qpwgraph, `ofm-routing-prototype` is one block with separate capture and playback paths.
+For each numbered channel, connect:
+
+- Hardware capture output → `hardware_capture_in_N` → `capture_out_N` → application input.
+- Application output → `playback_in_N` → `hardware_playback_out_N` → hardware playback input.
+
+The prototype forwards each pair internally. It starts with no connections and does not
+change the hardware mixer or existing Desktop Audio devices. Connections are manual and
+disappear when it exits; it does not yet expose GNOME devices, restore routes, or integrate
+with Openface's settings. Avoid wiring an output back into its own input, which can create
+feedback. Stop it with Ctrl-C.
+
 ## Status and limitations
 
 - The Digiface USB is only tested at 48 kHz (single speed). The UI is designed to adapt to
   2x/4x channel counts, but that path is untested.
 - Fireface 802 support follows the protocol documented by snd-firewire-ctl-services and has
   not been checked on a unit yet (see [docs/HARDWARE.md](docs/HARDWARE.md#not-verified-on-hardware-yet)).
-  The TotalMix FX effects (on the 802 and the UCX II) follow the same sources and haven't been
+  The TotalMix FX effects (on the 802, original UFX and the UCX II) follow the same sources and haven't been
   heard on a unit yet either; see [docs/HARDWARE.md](docs/HARDWARE.md#totalmix-fx-effects).
   They are not part of presets, and the dynamics and auto level gain-reduction meters aren't
   shown. Over USB the 802 follows the Class Compliant protocol documented by oscmix,
@@ -589,8 +777,8 @@ These TotalMix interfaces are left out for now:
 
 | Interface | Why |
 | --- | --- |
-| HDSPe MADI, MADI FX, MADIface USB/XT/Pro | Their device models are not implemented (and there is no Linux mixer driver for the MADI FX) |
-| Fireface 802 FS | Its Class Compliant mixer protocol isn't documented beyond partial notes |
+| HDSPe MADI, MADI FX, MADIface USB/XT/Pro | Not implemented yet; the MADI FX also has no Linux mixer driver |
+| Fireface 802 FS | Its Class Compliant mixer protocol is only partially documented |
 | Fireface UCX (original) | Its FireWire mic channel DSP protocol isn't documented for Linux |
 | Babyface Pro FS | The kernel exposes its mixer but no meters; a candidate for later |
 | Babyface, Babyface Pro, Fireface UC | No Linux access to their mixers |
@@ -612,6 +800,9 @@ These TotalMix interfaces are left out for now:
   in software. Its documentation of the Class Compliant SysEx protocol and of the Fireface 802's
   registers (on its wiki, with contributions from its users) is what the 802's and UCX II's
   USB support is built on. None of its code is used here, and it does not support the Digiface.
+- The [oscmix device mappings](https://github.com/huddx01/oscmix) by its contributors provided
+  protocol details for the UFX, UFX II and UFX III. Apart from preliminary UFX FireWire testing,
+  these mappings have not been verified on physical units with Openface Mixer.
 
 ## License
 

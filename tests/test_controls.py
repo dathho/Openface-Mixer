@@ -20,8 +20,10 @@ ENGINE_STUBS = dict(status=lambda self: None, outdated=lambda self: False,
                     attach=lambda self: False, read_peaks=lambda self: (None,) * 6,
                     write_matrix=lambda self, gains, out: None,
                     write_device=lambda self, block: None,
-                    start=lambda self: (True, "stub"), stop=lambda self: None,
-                    enable=lambda self: None)       # a test must never enable a real unit
+                    write_capture_gain=lambda self, slot, gain: None,
+                    exit_when_idle=lambda self, enabled: None,
+                    set_login_start=lambda self, enabled: None,
+                    start=lambda self: (True, "stub"), stop=lambda self: None)
 WINDOW_STUBS = dict(poll_hw=lambda self: None, poll_profile=lambda self: None,
                     poll_pw_clock=lambda self: None, ensure_engine=lambda self: None)
 
@@ -33,7 +35,7 @@ class WindowCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from openface_mixer import app, arc, config, engine, remote_link, theme
+        from openface_mixer import app, arc, config, engine, theme
         from openface_mixer.devices import DEVICES
         cls.app = QApplication.instance() or QApplication([])
         theme.apply_theme(cls.app, 1.0)
@@ -42,7 +44,6 @@ class WindowCase(unittest.TestCase):
         home = Path(tmp.name)
         for patch in (mock.patch.object(config, "CONFIG_DIR", home / "config"),
                       mock.patch.object(config, "UI_FILE", home / "config" / "ui.json"),
-                      mock.patch.object(remote_link, "AUTOSTART_DIR", home / "autostart"),
                       mock.patch.object(arc, "find_port", lambda: None),
                       mock.patch.multiple(engine.Engine, **ENGINE_STUBS),
                       mock.patch.multiple(app.MainWindow, **WINDOW_STUBS)):
@@ -234,7 +235,7 @@ class TypeLevelTest(WindowCase):
         self.assertEqual([sends[c][self.w.st["selected"]][0] for c in s.channels], [-9.0, -9.0])
 
     def test_output_fader(self):
-        s = self.w.row_out.strips[0]
+        s = next(s for s in self.w.row_out.strips if not s.isHidden())
         self.open_editor(s)
         self.type_into(s, "-15")
         self.assertEqual(self.w.st["out"][s.pair]["gain"], -15.0)
@@ -529,6 +530,155 @@ class EffectsTest(WindowCase):
             panel.close()
             self.settle()
 
+    def test_strip_panels_open_wide_enough_to_need_no_scrolling(self):
+        for which in ("dyn", "eq"):
+            with self.subTest(which=which):
+                panel = self.panel(which, self.w.row_in.strips[0])
+                self.assertEqual(panel.scroll.horizontalScrollBar().maximum(), 0)
+                self.assertEqual(panel.scroll.verticalScrollBar().maximum(), 0)
+                self.assertTrue(panel.rect().contains(
+                    panel.presets_btn.mapTo(panel, panel.presets_btn.rect().bottomRight())))
+
+    def test_eq_band_colors_and_frequency_markers(self):
+        from openface_mixer import fx
+        from openface_mixer.fx_panels import CurveView, EQ_BAND_COLORS
+
+        panel = self.panel("eq", self.w.row_in.strips[0])
+        original = {key: panel.ch[key] for key in ("eq", "eq_f1", "eq_f2", "eq_f3")}
+        self.addCleanup(lambda: (panel.ch.update(original), panel.refresh()))
+        panel.switches["eq"].setChecked(True)
+        for band, frequency in enumerate((200, 1500, 8000), 1):
+            panel.knobs[f"eq_f{band}"].set_value(frequency, emit=True)
+            for key in ("g", "f", "q"):
+                self.assertEqual(panel.knobs[f"eq_{key}{band}"].accent,
+                                 EQ_BAND_COLORS[band - 1])
+            self.assertTrue(panel.band_captions[band - 1].isEnabled())
+            self.assertIn(EQ_BAND_COLORS[band - 1].name(),
+                          panel.band_captions[band - 1].styleSheet())
+
+        curve = panel.findChild(CurveView)
+
+        def has_marker(frequency, color):
+            image = curve.grab().toImage()
+            level = fx.response(fx.eq_filters(panel.ch, panel.m), [frequency])[0]
+            x, y = round(curve._x(frequency)), round(curve._y(level))
+            return any(image.pixelColor(i, j) == color
+                       for i in range(max(0, x - 4), min(image.width(), x + 5))
+                       for j in range(max(0, y - 4), min(image.height(), y + 5)))
+
+        self.settle()
+        for frequency, color in zip((200, 1500, 8000), EQ_BAND_COLORS):
+            self.assertTrue(has_marker(frequency, color))
+        panel.knobs["eq_f1"].set_value(500, emit=True)
+        self.settle()
+        self.assertTrue(has_marker(500, EQ_BAND_COLORS[0]))
+        self.assertFalse(has_marker(200, EQ_BAND_COLORS[0]))
+        panel.switches["eq"].setChecked(False)
+        self.settle()
+        self.assertFalse(has_marker(500, EQ_BAND_COLORS[0]))
+        self.assertFalse(panel.band_captions[0].isEnabled())
+        disabled = panel.knobs["eq_f1"].grab().toImage()
+        self.assertFalse(any(disabled.pixelColor(x, y) == EQ_BAND_COLORS[0]
+                             for x in range(disabled.width()) for y in range(disabled.height())))
+
+    def test_dynamics_curve_colors_follow_thresholds(self):
+        from openface_mixer import fx
+        from openface_mixer.fx_panels import (
+            COMPRESSOR_COLOR, DYNAMICS_COLOR, EXPANDER_COLOR, DynCurve,
+        )
+        ch = fx.default_channel(self.w.dev.fx)
+        ch.update(dyn=True, dyn_cthr=-24, dyn_ethr=-56, dyn_cratio=1.0, dyn_eratio=1.0)
+        curve = DynCurve(lambda: ch)
+        curve.setFixedSize(240, 240)
+        curve.show()
+        self.addCleanup(curve.close)
+
+        def image():
+            curve.update()
+            self.settle()
+            return curve.grab().toImage()
+
+        def has_color(rendered, db, color):
+            x = round((db - curve.LO) / -curve.LO * (rendered.width() - 1))
+            y = rendered.height() - 1 - x
+            return any(rendered.pixelColor(i, j) == color
+                       for i in range(max(0, x - 3), min(rendered.width(), x + 4))
+                       for j in range(max(0, y - 3), min(rendered.height(), y + 4)))
+
+        rendered = image()
+        for db, color in ((-64, EXPANDER_COLOR), (-50, DYNAMICS_COLOR),
+                          (-30, DYNAMICS_COLOR), (-16, COMPRESSOR_COLOR)):
+            self.assertTrue(has_color(rendered, db, color), (db, color.name()))
+        ch.update(dyn_cthr=-36, dyn_ethr=-72)
+        rendered = image()
+        self.assertTrue(has_color(rendered, -64, DYNAMICS_COLOR))
+        self.assertTrue(has_color(rendered, -30, COMPRESSOR_COLOR))
+        ch.update(dyn_cthr=0, dyn_ethr=-99.9)
+        rendered = image()
+        self.assertTrue(has_color(rendered, -64, DYNAMICS_COLOR))
+        self.assertTrue(has_color(rendered, -16, DYNAMICS_COLOR))
+        ch.update(dyn_cthr=-40, dyn_ethr=-20)
+        rendered = image()
+        self.assertTrue(has_color(rendered, -60, EXPANDER_COLOR))
+        self.assertTrue(has_color(rendered, -30, COMPRESSOR_COLOR))
+        ch["dyn"] = False
+        rendered = image()
+        for db in (-60, -30):
+            for color in (COMPRESSOR_COLOR, EXPANDER_COLOR, DYNAMICS_COLOR):
+                self.assertFalse(has_color(rendered, db, color))
+
+    def test_dynamics_colors_and_live_meter_marker(self):
+        from openface_mixer.fx_panels import COMPRESSOR_COLOR, DYNAMICS_COLOR, EXPANDER_COLOR
+        from openface_mixer.model import N_IN, N_OUT, N_SRC
+        source, output = self.w.row_in.strips[0], self.w.row_out.strips[0]
+        inp, outp = self.panel("dyn", source), self.panel("dyn", output)
+        for panel in (inp, outp):
+            self.addCleanup(panel.switches["dyn"].setChecked, panel.switches["dyn"].isChecked())
+            panel.switches["dyn"].setChecked(True)
+        self.assertEqual(inp.knobs["dyn_cthr"].accent, COMPRESSOR_COLOR)
+        self.assertEqual(inp.knobs["dyn_cratio"].accent, COMPRESSOR_COLOR)
+        self.assertEqual(inp.knobs["dyn_ethr"].accent, EXPANDER_COLOR)
+        self.assertEqual(inp.knobs["dyn_eratio"].accent, EXPANDER_COLOR)
+        for key, color in (("dyn_cthr", COMPRESSOR_COLOR), ("dyn_ethr", EXPANDER_COLOR)):
+            image = inp.knobs[key].grab().toImage()
+            self.assertTrue(any(image.pixelColor(x, y) == color
+                                for x in range(image.width()) for y in range(image.height())))
+        self.assertIn("approximate", outp.curve.toolTip())
+        self.assertIn("gain-reduction", inp.curve.toolTip())
+        src, out = [0.0] * N_SRC, [0.0] * N_OUT
+        src[source.channels[0]] = 0.1
+        src[N_IN] = 0.9                 # playback must not affect the input indicator
+        out[output.channels[-1]] = 0.01  # stereo uses the louder channel
+        zeros = ([0.0] * N_SRC, [0.0] * N_OUT, [0.0] * N_SRC, [0.0] * N_OUT)
+        with mock.patch.object(self.w.engine, "read_peaks", return_value=(src, out, *zeros)):
+            self.w.update_meters()
+        self.assertAlmostEqual(inp.curve.level, -20.0)
+        self.assertAlmostEqual(outp.curve.level, -40.0)
+        self.settle()
+        first = inp.curve.grab().toImage()
+        inp.curve.set_level(0.01)
+        self.settle()
+        second = inp.curve.grab().toImage()
+        self.assertNotEqual(first, second)
+        self.assertTrue(any(first.pixelColor(x, y) == DYNAMICS_COLOR
+                            for x in range(first.width()) for y in range(first.height())))
+        inp.switches["dyn"].setChecked(False)
+        self.settle()
+        disabled = inp.curve.grab().toImage()
+        inp.curve.set_level(0.1)
+        self.settle()
+        self.assertEqual(disabled, inp.curve.grab().toImage())
+        self.assertFalse(any(disabled.pixelColor(x, y) == DYNAMICS_COLOR
+                             for x in range(disabled.width()) for y in range(disabled.height())))
+        for key, color in (("dyn_cthr", COMPRESSOR_COLOR), ("dyn_ethr", EXPANDER_COLOR)):
+            image = inp.knobs[key].grab().toImage()
+            self.assertFalse(any(image.pixelColor(x, y) == color
+                                 for x in range(image.width()) for y in range(image.height())))
+        with mock.patch.object(self.w.engine, "read_peaks", return_value=(None,) * 6):
+            self.w.update_meters()
+        self.assertIsNone(inp.curve.level)
+        self.assertIsNone(outp.curve.level)
+
     def test_esc_closes_a_panel_and_is_not_the_window_shortcut(self):
         from openface_mixer.fx_panels import ValueKnob
         strip = self.w.row_in.strips[0]
@@ -680,6 +830,179 @@ class EffectsTest(WindowCase):
         self.assertEqual(knob.value, up)
         self.wheel(knob, 0, -30)
         self.assertEqual(knob.value, 0.0)
+
+
+class ChannelFxResetTest(WindowCase):
+    device = "ucx2"
+
+    def test_reset_each_window_preserves_other_effect_and_linked_channel_rules(self):
+        from openface_mixer import fx
+        from openface_mixer.config import device_block
+        first = self.w.row_in.strips[0]
+        if len(first.channels) == 1:
+            self.w.toggle_stereo("in", first.channels[0], True)
+            self.settle()
+        for strip in (self.w.row_in.strips[0], self.w.row_out.strips[0]):
+            with self.subTest(kind=strip.kind):
+                channels = strip.channels
+                self.assertEqual(len(channels), 2)
+                effects = self.w.st["hw"]["fx"]
+                for c in channels:
+                    ch = effects[strip.kind][c]
+                    for section in fx.STRIP_SECTIONS:
+                        ch[section[0]] = True
+                        for key, _, lo, hi, default in self.w.dev.fx.params(section):
+                            ch[f"{section[0]}_{key}"] = hi if default == lo else lo
+                old_right = dict(effects[strip.kind][channels[1]])
+                for effect, other in (("eq", "dyn"), ("dyn", "eq")):
+                    with self.subTest(effect=effect):
+                        ch = effects[strip.kind][channels[0]]
+                        untouched = fx.copy_channel_preset(ch, other)
+                        self.w.open_fx_panel(strip, effect)
+                        self.settle()
+                        panel = self.w.fx_panels[(effect, strip.key)]
+                        with mock.patch.object(self.w.engine, "write_device") as write, \
+                                mock.patch.object(self.w, "schedule_save") as save:
+                            panel.reset_btn.click()
+                        write.assert_called_once_with(device_block(self.w.st, self.w.dev))
+                        save.assert_called_once()
+                        expected = fx.copy_channel_preset(fx.default_channel(self.w.dev.fx), effect)
+                        for c in fx.effect_channels(strip.kind, channels):
+                            current = effects[strip.kind][c]
+                            self.assertEqual(fx.copy_channel_preset(current, effect), expected)
+                            self.assertEqual(fx.copy_channel_preset(current, other), untouched)
+                        self.assertTrue(all(not button.isChecked()
+                                            for button in panel.switches.values()))
+                        for key, knob in panel.knobs.items():
+                            self.assertEqual(knob.value, expected[key])
+                            self.assertFalse(knob.isEnabled())
+                        for key, combo in panel.combos.items():
+                            self.assertEqual(combo.currentIndex(), expected[key])
+                        panel.close()
+                        self.settle()
+                if strip.kind == "in":
+                    self.assertEqual(effects["in"][channels[1]], old_right)
+
+
+class ChannelFxPresetsTest(WindowCase):
+    device = "ucx2"
+
+    def setUp(self):
+        from openface_mixer import config
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(config, "CONFIG_DIR", Path(tmp.name))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self.close_panels)
+
+    def close_panels(self):
+        for panel in list(self.w.fx_panels.values()):
+            panel.close()
+        self.settle()
+
+    def store(self, key, name):
+        with mock.patch("openface_mixer.app.QInputDialog.getText", return_value=(name, True)):
+            self.w.store_channel_fx_preset(key)
+
+    def test_presets_are_shared_between_channels_and_devices(self):
+        from openface_mixer import app, fx
+        from openface_mixer.devices import DEVICES
+        from openface_mixer.presets import load_channel_fx_presets
+        from openface_mixer.config import channel_fx_presets_file
+        source, target = self.w.row_in.strips[:2]
+        f = self.w.st["hw"]["fx"]
+        src, dst = f["in"][source.channels[0]], f["in"][target.channels[0]]
+        src.update(eq=True, lc=True, eq_g2=7.0, eq_t1=0, eq_q1=1.0,
+                   dyn=True, al=True, dyn_gain=3.0)
+        dst.update(eq=False, lc=False, eq_g2=0.0, dyn=False, al=False, dyn_gain=0.0)
+        eqkey, dynkey = ("eq", source.key), ("dyn", source.key)
+        self.store(eqkey, "Vocal EQ")
+        self.store(dynkey, "Vocal dynamics")
+        menu = QMenu()
+        self.w.fill_channel_fx_presets(eqkey, menu)
+        self.assertIn("Vocal EQ", [a.text() for a in menu.actions()])
+        self.assertNotIn("Vocal dynamics", [a.text() for a in menu.actions()])
+        self.w.open_fx_panel(target, "eq")
+        self.settle()
+        self.w.recall_channel_fx_preset(("eq", target.key), "Vocal EQ")
+        self.assertEqual((dst["eq"], dst["lc"], dst["eq_g2"]), (True, True, 7.0))
+        self.assertEqual((dst["dyn"], dst["al"], dst["dyn_gain"]), (False, False, 0.0))
+        self.assertTrue(self.w.fx_panels[("eq", target.key)].switches["eq"].isChecked())
+        self.w.recall_channel_fx_preset(("dyn", target.key), "Vocal dynamics")
+        self.assertEqual((dst["dyn"], dst["al"], dst["dyn_gain"]), (True, True, 3.0))
+        self.assertEqual(dst["eq_g2"], 7.0)
+        other = app.MainWindow(DEVICES["ff802"])
+        self.settle()
+        self.addCleanup(other.deleteLater)
+        self.addCleanup(other.close)
+        out = other.row_out.strips[0]
+        with mock.patch.object(other, "push_matrix") as push:
+            other.recall_channel_fx_preset(("eq", out.key), "Vocal EQ")
+            push.assert_called_once()
+        for c in fx.effect_channels("out", out.channels):
+            self.assertEqual(fx.copy_channel_preset(other.st["hw"]["fx"]["out"][c], "eq"),
+                             load_channel_fx_presets(channel_fx_presets_file())["eq"]["Vocal EQ"]["data"])
+
+    def test_adaptation_confirmation_preserves_or_applies(self):
+        from openface_mixer import app, fx
+        from openface_mixer.devices import DEVICES
+        source = self.w.row_in.strips[0]
+        self.w.st["hw"]["fx"]["in"][source.channels[0]].update(eq=True, eq_t1=3, eq_q1=9.9)
+        self.store(("eq", source.key), "Wide")
+        other = app.MainWindow(DEVICES["ff802"])
+        self.settle()
+        self.addCleanup(other.deleteLater)
+        self.addCleanup(other.close)
+        strip = other.row_in.strips[0]
+        key = ("eq", strip.key)
+        before = fx.copy_channel_preset(other.st["hw"]["fx"]["in"][strip.channels[0]], "eq")
+        with mock.patch("openface_mixer.app.ask", return_value=False) as confirm, \
+                mock.patch.object(other, "push_matrix") as push:
+            other.recall_channel_fx_preset(key, "Wide")
+            confirm.assert_called_once()
+            push.assert_not_called()
+        self.assertEqual(fx.copy_channel_preset(other.st["hw"]["fx"]["in"][strip.channels[0]], "eq"), before)
+        with mock.patch("openface_mixer.app.ask", return_value=True), \
+                mock.patch.object(other, "push_matrix") as push:
+            other.recall_channel_fx_preset(key, "Wide")
+            push.assert_called_once()
+        channel = other.st["hw"]["fx"]["in"][strip.channels[0]]
+        self.assertEqual((channel["eq"], channel["eq_t1"], channel["eq_q1"]), (True, 0, 5.0))
+
+    def test_overwrite_delete_and_io_errors(self):
+        from openface_mixer.config import channel_fx_presets_file
+        from openface_mixer.presets import load_channel_fx_presets
+        strip = self.w.row_in.strips[0]
+        key = ("eq", strip.key)
+        ch = self.w.st["hw"]["fx"]["in"][strip.channels[0]]
+        ch["eq_g2"] = 1.0
+        self.store(key, "Test")
+        ch["eq_g2"] = 2.0
+        with mock.patch("openface_mixer.app.ask", return_value=False):
+            self.store(key, "Test")
+        self.assertEqual(load_channel_fx_presets(channel_fx_presets_file())["eq"]["Test"]["data"]["eq_g2"], 1.0)
+        with mock.patch("openface_mixer.app.ask", return_value=True):
+            self.store(key, "Test")
+        self.assertEqual(load_channel_fx_presets(channel_fx_presets_file())["eq"]["Test"]["data"]["eq_g2"], 2.0)
+        with mock.patch("openface_mixer.app.ask", return_value=False):
+            self.w.delete_channel_fx_preset(key, "Test")
+        self.assertIn("Test", load_channel_fx_presets(channel_fx_presets_file())["eq"])
+        with mock.patch("openface_mixer.app.ask", return_value=True), \
+                mock.patch("openface_mixer.app.save_channel_fx_presets", side_effect=OSError("disk")), \
+                mock.patch("openface_mixer.app.QMessageBox.warning") as warning:
+            self.w.delete_channel_fx_preset(key, "Test")
+            warning.assert_called_once()
+        self.assertIn("Test", load_channel_fx_presets(channel_fx_presets_file())["eq"])
+        with mock.patch("openface_mixer.app.ask", return_value=True):
+            self.w.delete_channel_fx_preset(key, "Test")
+        self.assertNotIn("Test", load_channel_fx_presets(channel_fx_presets_file())["eq"])
+        path = channel_fx_presets_file()
+        path.write_text("{bad")
+        with mock.patch("openface_mixer.app.QMessageBox.warning") as warning:
+            self.store(key, "New")
+            warning.assert_called_once()
+        self.assertEqual(path.read_text(), "{bad")
 
 
 if __name__ == "__main__":

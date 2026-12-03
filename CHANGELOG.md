@@ -5,9 +5,28 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
-### New
-
-- *Update to: Desktop Audio preview* switches to the `desktop-audio` branch, to try the new Desktop Audio routing and recording controls before they come to `main`. Choose *Releases* or *Latest changes* to switch back.
+- *Update to: Desktop Audio preview* follows the `desktop-audio` branch; choose *Releases* or
+  *Latest changes* to return to the main branch.
+- The engine starts with Openface Mixer. On exit it stays running whenever Desktop Audio ports
+  are assigned, keeping the playback device available without active streams. The installed
+  per-device service also starts at login while Desktop Audio ports are selected.
+- **Desktop Audio:** select **None** or multiple hardware output pairs to create named ports on
+  one virtual Openface playback device in PipeWire. Port paths start with `ofm:`; the device is
+  linked to the selected RME playback channels and does not claim default-output priority.
+  A fresh install starts with the first mono input and first stereo output pair selected.
+  Selected output pairs have pinned playback-send strips in the Playback row; the Cntrl Rm
+  display toggle shows or hides them.
+  Standard channel positions let GNOME's speaker test test each selected pair.
+  The Status section reports hardware links for selected inputs and outputs, with details on hover.
+- **Desktop Audio inputs:** select hardware capture channels or stereo pairs to make separate
+  desktop recording devices. Their pinned Hardware Inputs strips control independent recording
+  gains on both desktop and application-routing paths. Their source selectors can share inputs
+  and preserve application connections when switching hardware sources. These stay available after the mixer
+  closes while selected.
+- **Application routing:** the Desktop Audio selections also appear on a separate duplex
+  PipeWire block. Hardware ports link automatically; application links are manual and must
+  be remade when devices are added or removed. Unchanged selections keep their hardware links, and
+  connection changes are batched to avoid needless retries during disconnects.
 
 ## 0.4.0 (2026-11-18)
 

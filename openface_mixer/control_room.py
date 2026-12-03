@@ -11,7 +11,7 @@ from .model import (
 
 ENCODER_STEP_DB = 0.5     # per encoder click, like TotalMix's ARC volume steps
 ENCODER_TARGETS = ("main", "phones", "phones2")    # Main Out, the first and the second Phones
-NO_PAIR = -1              # main_b when no Speaker B pair is assigned
+NO_PAIR = -1              # no Main Out or Speaker B pair assigned
 MAX_PHONES = 4            # as TotalMix
 # 2: the Speaker B pair is silent while Speaker B is off
 # 3: several Phones pairs; Talkback goes to them, and talkback_dests are further outputs
@@ -69,7 +69,8 @@ def load(st, phones):
         return is_num(v) and v <= 0
 
     valid = {
-        "main": pair, "main_b": lambda v: v == NO_PAIR or pair(v),
+        "main": lambda v: type(v) is int and v == NO_PAIR or pair(v),
+        "main_b": lambda v: type(v) is int and v == NO_PAIR or pair(v),
         "phones": lambda v: pairs(v) and len(v) <= MAX_PHONES,
         "talkback_src": lambda v: is_index(v, N_IN), "ext_src": lambda v: is_index(v, N_IN - 1),
         "talkback_dests": pairs, "dim_db": cut, "talkback_dim_db": cut,
@@ -97,12 +98,15 @@ def load(st, phones):
 def has_speaker_b(st):
     """Whether a Speaker B pair other than Main Out is assigned."""
     cr = control_room(st)
-    return 0 <= cr["main_b"] < N_PAIRS and cr["main_b"] != cr["main"]
+    return (0 <= cr["main"] < N_PAIRS and 0 <= cr["main_b"] < N_PAIRS
+            and cr["main_b"] != cr["main"])
 
 
 def toggle(st, key):
     cr = control_room(st)
     if key == "speaker_b" and not has_speaker_b(st):
+        return cr[key]
+    if key in ("dim", "mono", "ext_in") and cr["main"] == NO_PAIR:
         return cr[key]
     cr[key] = not cr[key]
     return cr[key]
@@ -125,6 +129,8 @@ def encoder_pair(st):
 def step_volume(st, clicks):
     """Turn the encoder by clicks (+ = up). Returns the pair changed and its new gain (dB)."""
     pair = encoder_pair(st)
+    if pair == NO_PAIR:
+        return NO_PAIR, NEG_INF
     out = st["out"][pair]
     cur = FADER_MIN_DB if out["gain"] is None or out["gain"] == NEG_INF else out["gain"]
     new = min(FADER_MAX_DB, cur + clicks * ENCODER_STEP_DB)
@@ -140,16 +146,17 @@ def apply(st, gains, out_gains, talkback=True, cue=None):
     saved, so the window passes it."""
     cr = control_room(st)
     main = cr["main"]
+    has_main = 0 <= main < N_PAIRS
     ml, mr = 2 * main, 2 * main + 1
 
     def row(o):
         return range(o * N_SRC, (o + 1) * N_SRC)
 
-    if cue is not None and cue != main:     # Main Out's own level, Dim and the rest still apply
+    if has_main and cue is not None and cue != main:
         for o, oc in ((ml, 2 * cue), (mr, 2 * cue + 1)):
             gains[o * N_SRC:(o + 1) * N_SRC] = gains[oc * N_SRC:(oc + 1) * N_SRC]
 
-    if cr["ext_in"]:
+    if has_main and cr["ext_in"]:
         for o in (ml, mr):
             for i in row(o):
                 gains[i] = 0.0
@@ -157,14 +164,14 @@ def apply(st, gains, out_gains, talkback=True, cue=None):
         gains[ml * N_SRC + src] = 1.0
         gains[mr * N_SRC + src + 1] = 1.0
 
-    if cr["mono"]:
+    if has_main and cr["mono"]:
         for il, ir in zip(row(ml), row(mr)):
             gains[il] = gains[ir] = 0.5 * (gains[il] + gains[ir])
 
     # Speaker B, as in TotalMix: the Main Out mix plays on either Main Out or the Speaker B
     # pair, and the other one is silent.
     active = main
-    if has_speaker_b(st):
+    if has_main and has_speaker_b(st):
         b = cr["main_b"]
         on = cr["speaker_b"]
         for o, ob in ((ml, 2 * b), (mr, 2 * b + 1)):
@@ -180,7 +187,7 @@ def apply(st, gains, out_gains, talkback=True, cue=None):
         else:
             out_gains[2 * b] = out_gains[2 * b + 1] = 0.0
 
-    if cr["dim"]:
+    if has_main and cr["dim"]:
         f = db2lin(cr["dim_db"])
         out_gains[2 * active] *= f
         out_gains[2 * active + 1] *= f

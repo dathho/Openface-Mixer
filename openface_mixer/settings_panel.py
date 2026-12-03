@@ -3,21 +3,21 @@ mixer status."""
 import html
 import threading
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
+    QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QMessageBox,
     QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import hdspe, sinks, theme, updater
 from .config import PEAK_HOLDS, UI_SCALES, load_meter_prefs, load_update_prefs, save_ui
-from .devices import DEVICES, connected, group_title
+from .devices import DEVICES, UFX_INPUT_DEVICES, connected, group_title
 from .hardware import (
     FORCE_QUANTUM, FORCE_RATE, PW_QUANTA, PW_RATES, Hardware, pw_clock, set_card_profile,
     set_pw_clock,
 )
-from .model import N_SLOTS, speed_mode
+from .model import CONTROL_ROOM_VIEW, N_SLOTS
 from .theme import SANS, Section, caption_html, font, key_label, px
 
 # Every keyboard shortcut, by where it works: (where, ((keys, what they do), ...)). The list at
@@ -94,6 +94,46 @@ def light(color, text=""):
     return f"<span style='color:{color}'>●</span>" + (text and f"&nbsp;{text}")
 
 
+def desktop_audio_status(dev, st, status):
+    """Status and per-selection hardware links, not application connections."""
+    entries = []
+    for port in st["desktop_capture"]:
+        ch, stereo = port["ch"], port["stereo"]
+        name = dev.pair_label("in", ch, 1) if stereo else dev.chan_label("in", ch, 1)
+        original = sinks.capture_identity(port) // 2
+        if original != ch:
+            identity = (dev.pair_label("in", original, 1) if stereo
+                        else dev.chan_label("in", original, 1))
+            name += f" (device {identity})"
+        entries.append(("Input", name, "desktop_capture_links", sinks.capture_identity(port)))
+    for ch in st["desktop_playback"]:
+        pcm = dev.pcm_channels("play", 1).index(ch)
+        entries.append(("Output", dev.pair_label("play", ch, 1), "desktop_play_links", pcm // 2))
+    if not entries:
+        return light(OFF, "None selected"), "No Desktop Audio hardware ports selected."
+
+    known = bool(status and status["processing"] and status.get("pipewire") and
+                 "desktop_play_links" in status and "desktop_capture_links" in status)
+    lines, linked = [], 0
+    for kind, name, key, bit in entries:
+        is_linked = known and bool(status[key][bit // 32] & (1 << (bit % 32)))
+        linked += is_linked
+        lines.append(f"{kind}: {name} — {'Linked' if is_linked else 'Not linked' if known else 'Unknown'}")
+    if not status:
+        value = light(RED, "Engine stopped")
+    elif not status["processing"]:
+        value = light(RED, "Engine not responding")
+    elif not status.get("pipewire"):
+        value = light(RED, "PipeWire unavailable")
+    elif not known:
+        value = light(OFF, "Link status unavailable")
+    elif linked == len(entries):
+        value = light(CYAN, "Linked")
+    else:
+        value = light(RED, f"{linked} of {len(entries)} linked")
+    return value, "Desktop Audio hardware links:\n" + "\n".join(lines)
+
+
 def hw_color(state):
     """The light of an engine hardware state (engine.HW_STATES), here and in the top bar."""
     return {"active": CYAN, "starting": OFF}.get(state, RED)
@@ -146,35 +186,6 @@ def read_failure(hw, short):
     if hw.error == "timeout":
         return "amixer did not answer", ""
     return "Can't read settings", hw.error or "The card's ALSA controls are not the expected ones."
-
-
-def desktop_audio(dev, lst, status):
-    """The Desktop audio row of STATUS: (value, tooltip), from the engine's status
-    (Engine.status()) and the device's sinks and sources (st["sinks"])."""
-    mode = speed_mode(status.get("rate"))
-
-    def where(e):
-        kind = sinks.kind_of(e)
-        label = (dev.pair_label if e["stereo"] else dev.chan_label)(kind, e["ch"], mode)
-        return f"{'playback' if kind == 'play' else 'input'} {label}"
-
-    here = [e for e in lst if sinks.pcm_map(dev, e)[(1, 2, 4).index(mode)][0] >= 0]
-    tip = "<br>".join(html.escape(f"{sinks.description(e['name'])}: " + (
-        where(e) if e in here else "not at this sample rate")) for e in lst)
-    if not status.get("pipewire", True):
-        return light(OFF, "PipeWire not running"), (
-            "The hardware mixer works without PipeWire. The desktop outputs and inputs come "
-            "back when it starts.")
-    if not here:
-        return light(OFF, "None at this rate" if lst else "None"), tip or (
-            "Right-click a playback or input channel to add one.")
-    made = status.get("pw_nodes", len(here))
-    linked = status.get("pw_linked", made if status["sink_linked"] else 0)
-    if made and linked == made:
-        return (f"Linked to {where(here[0])}" if made == 1 else f"{made} linked"), tip
-    short = dev.name.replace("RME ", "")
-    return light(RED, f"Not linked to the {short}" if not linked else
-                 f"{linked} of {made} linked"), tip
 
 
 def write_failure(why, dev, tool="amixer"):
@@ -235,21 +246,40 @@ class SyncLight(QLabel):
                         "Current source unknown")
 
 
+class SidebarHead(QWidget):
+    """The Settings window's own title row: a double click fills the display's height."""
+    double_clicked = Signal()
+
+    def mouseDoubleClickEvent(self, e):
+        self.double_clicked.emit()
+
+
 class Sidebar(QFrame):
-    """The settings panel docked to the window's right edge: one dark column with the sections
-    stacked and divided by hairlines, slid in and out by the Settings button."""
+    """The settings panel beside the mixer. Docked, it is a frameless slide-out flush with the
+    mixer's window; a double click on its header makes it a separate window of the display's
+    height, and another docks it again."""
     closed = Signal()
     WIDTH = 268
+    SLIDE_MS = 160
 
     def __init__(self, panel, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, Qt.Tool | Qt.FramelessWindowHint)
         self.setObjectName("sidebar")
+        self.setWindowTitle("Settings")
         self.full_width = px(self.WIDTH) + px(8)     # room for the scroll bar
-        self.setFixedWidth(self.full_width)
+        self.setMaximumWidth(self.full_width)
+        self.setMinimumWidth(0)
+        self.resize(self.full_width, self.height())
+        self._docked = True
+        self._slide = QPropertyAnimation(self, b"geometry", self)
+        self._slide.setDuration(self.SLIDE_MS)
+        self._slide.setEasingCurve(QEasingCurve.OutCubic)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        head = QHBoxLayout()
+        head_bar = SidebarHead()
+        head_bar.double_clicked.connect(self.toggle_docked)
+        head = QHBoxLayout(head_bar)
         head.setContentsMargins(px(14), px(12), px(8), px(10))
         title = QLabel(caption_html("Settings", QColor("white")))
         head.addWidget(title, 1)
@@ -260,7 +290,7 @@ class Sidebar(QFrame):
         close.setToolTip("Hide settings (Ctrl+,)")
         close.clicked.connect(self.closed.emit)
         head.addWidget(close)
-        lay.addLayout(head)
+        lay.addWidget(head_bar)
         # the panel scrolls instead of squashing its sections when the window is short
         scroll = QScrollArea()
         scroll.setWidget(panel)
@@ -269,28 +299,94 @@ class Sidebar(QFrame):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         lay.addWidget(scroll, 1)
         # the shortcut list opens at the very bottom: scroll down to it once it is laid out
-        panel.keys_btn.clicked.connect(lambda: QTimer.singleShot(
+        panel.keys_box.fold_changed.connect(lambda folded: not folded and QTimer.singleShot(
             0, lambda: scroll.ensureWidgetVisible(panel.keys_list, 0, px(8))))
-        self._anim = QPropertyAnimation(self, b"maximumWidth", self)
-        self._anim.setDuration(180)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
         self._open = True
 
     def is_open(self):
         return self._open
 
+    def is_docked(self):
+        return self._docked
+
     def set_open(self, on, animate=True):
         if on == self._open:
             return
         self._open = on
+        if on and self.parentWidget().isVisible():
+            self.show_next_to_parent()
+        else:
+            self._slide.stop()
+            self.hide()
+
+    def _set_flags(self, flags):
+        self._slide.stop()
+        self.setWindowFlags(flags)
         self.setMinimumWidth(0)
-        self._anim.stop()
-        if not animate:
-            self.setMaximumWidth(self.full_width if on else 0)
-            return
-        self._anim.setStartValue(self.width())
-        self._anim.setEndValue(self.full_width if on else 0)
-        self._anim.start()
+        self.setMaximumWidth(self.full_width)
+
+    def toggle_docked(self):
+        if self._docked:
+            self.undock()
+        else:
+            self.show_next_to_parent(animate=False)
+
+    def undock(self):
+        """A separate window, as tall as the display, where it was."""
+        x = self.x()
+        self._docked = False
+        self._set_flags(Qt.Tool)
+        self.resize(self.full_width, self.height())
+        self.show()
+        screen = self.screen().availableGeometry()
+        self.move(x, screen.top())      # x() and y() are the frame's, so move(), not setGeometry()
+        self.resize(self.full_width, screen.height())
+        extra = self.frameGeometry().height() - screen.height()     # the title bar and borders
+        if extra > 0:
+            self.resize(self.full_width, screen.height() - extra)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.WindowStateChange and self.isMaximized():
+            self.showNormal()       # a maximize fills the height only; the width stays
+            if self._docked:
+                self.undock()
+
+    def dock_rect(self):
+        """Where the docked window sits: beside the mixer's frame, as tall as it."""
+        parent = self.parentWidget()
+        screen = parent.screen().availableGeometry()
+        frame = parent.frameGeometry()
+        height = min(frame.height(), screen.height())
+        x = frame.right() + 1
+        if x + self.full_width > screen.right() + 1:
+            x = frame.left() - self.full_width
+        x = max(screen.left(), min(x, screen.right() + 1 - self.full_width))
+        y = max(screen.top(), min(frame.top(), screen.bottom() + 1 - height))
+        return QRect(x, y, self.full_width, height)
+
+    def show_next_to_parent(self, animate=True):
+        rect = self.dock_rect()
+        if not self._docked or not self.windowFlags() & Qt.FramelessWindowHint:
+            self._docked = True
+            self._set_flags(Qt.Tool | Qt.FramelessWindowHint)
+            animate = False
+        self._slide.stop()
+        if animate and not self.isVisible():
+            on_left = rect.left() < self.parentWidget().frameGeometry().left()
+            edge = rect.right() + 1 if on_left else rect.left()     # grows out of the mixer's edge
+            self.setGeometry(QRect(edge, rect.y(), 0, rect.height()))
+            self.show()
+            self._slide.setStartValue(self.geometry())
+            self._slide.setEndValue(rect)
+            self._slide.start()
+        else:
+            self.setGeometry(rect)
+            self.show()
+
+    def closeEvent(self, event):
+        self.closed.emit()
+        super().closeEvent(event)
 
 
 class WideList(QComboBox):
@@ -334,9 +430,11 @@ class ChannelBox(QComboBox):
 class SettingsPanel(QWidget):
     device_selected = Signal(str)    # device key
     hw_changed = Signal()            # a device setting (Fireface) changed in st["hw"]
+    desktop_audio_changed = Signal() # selected desktop audio ports changed
     notice = Signal(str)             # a short message for the window to show
     card_chosen = Signal()           # another card of the model (HDSPe): the engine restarts
     shown_changed = Signal()         # a SHOW option changed st["hidden"]
+    control_mixer_shown_changed = Signal()
     names_changed = Signal(bool)     # custom channel names on / off (st["custom_names"])
     meters_changed = Signal()        # a meter option changed (meter_prefs, saved in ui.json)
     layout_stored = Signal(int)      # store the channel layout shown in this slot
@@ -358,7 +456,7 @@ class SettingsPanel(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        box = Section("DEVICE")
+        box = Section("DEVICE", collapsible=False)
         bl = QVBoxLayout(box)
         self.device = DeviceBox()
         for d in DEVICES.values():
@@ -375,15 +473,42 @@ class SettingsPanel(QWidget):
         self._card_name = None
         self._updating = False
 
+        if dev.key in UFX_INPUT_DEVICES:
+            global_box = Section("GLOBAL")
+            gl = QGridLayout(global_box)
+            self.mutes_toggle = QPushButton("Mute")
+            self.solos_toggle = QPushButton("Solo")
+            self.mutes_toggle.setCheckable(True)
+            self.solos_toggle.setCheckable(True)
+            for button, color in ((self.mutes_toggle, theme.MUTE), (self.solos_toggle, theme.SOLO)):
+                button.setStyleSheet(
+                    "QPushButton:checked, QPushButton:checked:hover{"
+                    f"background:{color.name()};border-color:{color.name()};color:#0b0f1c}}")
+            self.mutes_toggle.setToolTip("Temporarily clear or restore the active mutes")
+            self.solos_toggle.setToolTip("Temporarily clear or restore the active solos")
+            self.reverb_toggle = QPushButton("Reverb")
+            self.delay_toggle = QPushButton("Delay")
+            self.reverb_toggle.setCheckable(True)
+            self.delay_toggle.setCheckable(True)
+            self.global_fx_btn = QPushButton("FX controls…")
+            self.fx_presets_btn = QPushButton("FX presets")
+            gl.addWidget(self.mutes_toggle, 0, 0)
+            gl.addWidget(self.solos_toggle, 0, 1)
+            gl.addWidget(self.reverb_toggle, 1, 0)
+            gl.addWidget(self.delay_toggle, 1, 1)
+            gl.addWidget(self.global_fx_btn, 2, 0)
+            gl.addWidget(self.fx_presets_btn, 2, 1)
+            lay.addWidget(global_box)
+
         # one value per row, as the other sections, so the state can be read at a glance; what
         # to do about a problem goes in the note below the rows
         eng = Section("STATUS")
         el = QGridLayout(eng)
         if dev.key == "digiface":
             self._build_card_profile(el)
-        self.hw_label, self.routes_label, self.eng_label, self.sink_label = (
+        self.hw_label, self.routes_label, self.eng_label, self.desktop_audio_label = (
             self._status_row(el, key) for key in ("Hardware mixer", "Routes", "Engine",
-                                                  "Desktop audio"))
+                                                  "Desktop Audio"))
         self.status_note = QLabel()
         self.status_note.setObjectName("note")
         self.status_note.setWordWrap(True)
@@ -409,6 +534,7 @@ class SettingsPanel(QWidget):
         else:
             self._build_digiface(lay)
         self._build_pw_clock(self.clock_grid)
+        self._build_desktop_audio(lay)
         self._control_room_at = lay.count()   # add_control_room() slots its section here
 
         self._build_ui_scale(lay, ui_scale)
@@ -419,10 +545,128 @@ class SettingsPanel(QWidget):
         eng.setToolTip(
             f"All mixing happens in the {dev.name}'s own DSP, like TotalMix: input monitoring "
             "has no added latency and the mix keeps running with the computer idle or the "
-            "engine stopped.\n\nDesktop audio: the outputs and inputs apps play to and record "
-            "from. Right-click a playback channel to add a desktop output on it, or an input "
-            "channel to add a desktop input.")
+            "engine stopped.")
         lay.addStretch()
+
+    def _build_desktop_audio(self, lay):
+        box = Section("DESKTOP AUDIO")
+        grid = QGridLayout(box)
+        grid.addWidget(key_label("Hardware outputs"), 1, 0)
+        self.desktop_audio_menu = QMenu(self)
+        self.desktop_audio_none_action = QAction("None", self)
+        self.desktop_audio_none_action.triggered.connect(self._desktop_audio_none)
+        self.desktop_audio_menu.addAction(self.desktop_audio_none_action)
+        self.desktop_audio_menu.addSeparator()
+        self.desktop_audio_actions = {}
+        selected = set(self.st.get("desktop_playback", []))
+        for ch in sinks.playback_pairs(self.dev):
+            label = self.dev.pair_label("play", ch, 1)
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.setData(ch)
+            action.setChecked(ch in selected)
+            action.toggled.connect(lambda on, pair=ch: self._desktop_audio_toggled(pair, on))
+            self.desktop_audio_menu.addAction(action)
+            self.desktop_audio_actions[ch] = action
+        self.desktop_audio_btn = QToolButton()
+        self.desktop_audio_btn.setFont(font(size=9))
+        self.desktop_audio_btn.setPopupMode(QToolButton.InstantPopup)
+        self.desktop_audio_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.desktop_audio_btn.setMenu(self.desktop_audio_menu)
+        self.desktop_audio_btn.setToolTip(
+            "Create one virtual Openface playback device with ports for the selected output pairs. "
+            "Its ports connect to the selected RME playback channels. Selections also appear "
+            "on the application routing block; changing them disconnects its application links.")
+        grid.addWidget(self.desktop_audio_btn, 1, 1)
+        grid.addWidget(key_label("Hardware inputs"), 0, 0)
+        self.desktop_capture_menu = QMenu(self)
+        self.desktop_capture_none_action = QAction("None", self)
+        self.desktop_capture_none_action.triggered.connect(self._desktop_capture_none)
+        self.desktop_capture_menu.addAction(self.desktop_capture_none_action)
+        selected_capture = {(sinks.capture_identity(p) // 2, p["stereo"])
+                            for p in self.st["desktop_capture"]}
+        self.desktop_capture_actions = {}
+        for title, choices in zip(("Mono", "Stereo"), sinks.capture_choices(self.dev)):
+            menu = self.desktop_capture_menu.addMenu(title)
+            for ch, stereo in choices:
+                label = (self.dev.pair_label("in", ch, 1) if stereo else
+                         self.dev.chan_label("in", ch, 1))
+                action = QAction(label, self)
+                action.setCheckable(True)
+                action.setChecked((ch, stereo) in selected_capture)
+                action.toggled.connect(
+                    lambda on, ch=ch, stereo=stereo: self._desktop_capture_toggled(ch, stereo, on))
+                menu.addAction(action)
+                self.desktop_capture_actions[(ch, stereo)] = action
+        self.desktop_capture_btn = QToolButton()
+        self.desktop_capture_btn.setFont(font(size=9))
+        self.desktop_capture_btn.setPopupMode(QToolButton.InstantPopup)
+        self.desktop_capture_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.desktop_capture_btn.setMenu(self.desktop_capture_menu)
+        self.desktop_capture_btn.setToolTip(
+            "Expose selected hardware capture channels as separate desktop input devices. "
+            "The choices identify the devices; their hardware sources can be changed on the "
+            "Desktop Audio input strips. Adding or removing devices disconnects application "
+            "links on the routing block.")
+        grid.addWidget(self.desktop_capture_btn, 0, 1)
+        grid.setColumnStretch(1, 1)
+        self._refresh_desktop_audio_button()
+        self._refresh_desktop_capture_button()
+        lay.addWidget(box)
+
+    def _desktop_audio_toggled(self, ch, checked):
+        if checked:
+            self.st["desktop_playback"] = sorted(
+                {*self.st.get("desktop_playback", []), ch})
+        else:
+            self.st["desktop_playback"] = [
+                pair for pair in self.st.get("desktop_playback", []) if pair != ch]
+        self._refresh_desktop_audio_button()
+        self.desktop_audio_changed.emit()
+
+    def _desktop_audio_none(self):
+        self.st["desktop_playback"] = []
+        for action in self.desktop_audio_actions.values():
+            action.blockSignals(True)
+            action.setChecked(False)
+            action.blockSignals(False)
+        self._refresh_desktop_audio_button()
+        self.desktop_audio_changed.emit()
+
+    def _refresh_desktop_audio_button(self):
+        labels = [action.text() for action in self.desktop_audio_actions.values()
+                  if action.isChecked()]
+        self.desktop_audio_btn.setText(", ".join(labels) if labels else "None")
+        available = len(self.st.get("desktop_playback", [])) < sinks.MAX_DESKTOP_PAIRS
+        for action in self.desktop_audio_actions.values():
+            action.setEnabled(action.isChecked() or available)
+
+    def _desktop_capture_toggled(self, ch, stereo, checked):
+        selected = [p for p in self.st["desktop_capture"]
+                    if sinks.capture_identity(p) != sinks.capture_slot(ch, stereo)]
+        if checked:
+            selected.append({"ch": ch, "stereo": stereo})
+        self.st["desktop_capture"] = sinks.checked_capture_ports(selected, self.dev)
+        self._refresh_desktop_capture_button()
+        self.desktop_audio_changed.emit()
+
+    def _desktop_capture_none(self):
+        self.st["desktop_capture"] = []
+        for action in self.desktop_capture_actions.values():
+            action.blockSignals(True)
+            action.setChecked(False)
+            action.blockSignals(False)
+        self._refresh_desktop_capture_button()
+        self.desktop_audio_changed.emit()
+
+    def _refresh_desktop_capture_button(self):
+        labels = [f"{action.text()} ({'stereo' if stereo else 'mono'})"
+                  for (_ch, stereo), action in self.desktop_capture_actions.items()
+                  if action.isChecked()]
+        self.desktop_capture_btn.setText(", ".join(labels) if labels else "None")
+        available = len(self.st["desktop_capture"]) < sinks.MAX_DESKTOP_SOURCES
+        for action in self.desktop_capture_actions.values():
+            action.setEnabled(action.isChecked() or available)
 
     def add_control_room(self, section):
         """The main window's Control Room section, between the device sections and Display."""
@@ -453,15 +697,19 @@ class SettingsPanel(QWidget):
                                   "standard channel names.")
         self.names_box.toggled.connect(self.names_changed.emit)
         dl.addWidget(self.names_box, 1, 0, 1, 2)
-        # SHOW: hide whole channel groups (an unused ADAT port, ...) from the mixer and matrix
+        # SHOW: hide channel groups or the Control Room mixer section
         dl.addWidget(key_label("Show"), 2, 0, 1, 2)
         show = QGridLayout()
         show.setHorizontalSpacing(px(8))
         show.setVerticalSpacing(px(3))
         self.show_boxes = {}
-        for i, g in enumerate(self.dev.channel_groups()):
-            cb = self.show_boxes[g] = QCheckBox(group_title(g))
+        groups = [(g, group_title(g)) for g in self.dev.channel_groups()]
+        groups.append((CONTROL_ROOM_VIEW, "Cntrl Rm"))
+        for i, (g, label) in enumerate(groups):
+            cb = self.show_boxes[g] = QCheckBox(label)
             cb.setChecked(g not in self.st["hidden"])
+            if g == CONTROL_ROOM_VIEW:
+                cb.setToolTip("Show the Control Room mixer section in Hardware Outputs")
             cb.toggled.connect(lambda on, grp=g: self._show_toggled(grp, on))
             show.addWidget(cb, i // 3, i % 3)
         dl.addLayout(show, 3, 0, 1, 2)
@@ -576,7 +824,10 @@ class SettingsPanel(QWidget):
     def _show_toggled(self, group, on):
         hidden = [g for g in self.st["hidden"] if g != group]
         self.st["hidden"] = hidden if on else hidden + [group]
-        self.shown_changed.emit()
+        if group == CONTROL_ROOM_VIEW:
+            self.control_mixer_shown_changed.emit()
+        else:
+            self.shown_changed.emit()
 
     def _scale_index(self, scale):
         for i in range(self.scale_combo.count()):
@@ -647,17 +898,14 @@ class SettingsPanel(QWidget):
         self._run_update_step("check")      # what this channel has
 
     def _build_shortcuts(self, lay):
-        """The keyboard shortcuts in one place. The list is long, so it is closed until asked
-        for."""
-        box = Section("KEYBOARD SHORTCUTS")
+        """The keyboard shortcuts in one place. The list is long, so the section starts
+        folded."""
+        box = self.keys_box = Section("KEYBOARD SHORTCUTS", folded=True)
         bl = QVBoxLayout(box)
-        self.keys_btn = QPushButton("Show")
-        self.keys_btn.setAccessibleName("Show keyboard shortcuts")
-        self.keys_btn.clicked.connect(self._toggle_shortcuts)
-        bl.addWidget(self.keys_btn)
         rows = ""
         for where, keys in SHORTCUTS:
-            if where.startswith("Effects") and self.dev.fx is None:
+            if (where.startswith("Effects") and self.dev.fx is None
+                    and self.dev.key not in UFX_INPUT_DEVICES):
                 continue
             rows += (f"<tr><td colspan='2' style='padding-top:{px(6)}px;"
                      f"color:{theme.DIM.name()}'>{where}</td></tr>")
@@ -668,14 +916,7 @@ class SettingsPanel(QWidget):
         self.keys_list = QLabel(f"<table cellspacing='0' cellpadding='{px(1)}'>{rows}</table>")
         self.keys_list.setWordWrap(True)
         bl.addWidget(self.keys_list)
-        self.keys_list.hide()
         lay.addWidget(box)
-
-    def _toggle_shortcuts(self):
-        show = self.keys_list.isHidden()
-        self.keys_list.setVisible(show)
-        self.keys_btn.setText("Hide" if show else "Show")
-        self.keys_btn.setAccessibleName(f"{self.keys_btn.text()} keyboard shortcuts")
 
     def _waiting(self):
         """An update the last check found: new changes, or another branch to switch to."""
@@ -884,9 +1125,9 @@ class SettingsPanel(QWidget):
         self.pro_btn.clicked.connect(self._enable_pro)
         grid.addWidget(self.pro_btn, grid.rowCount(), 0, 1, 2)
 
-    # ------------------------------------------------------------------ Fireface 802, UCX II
+    # ------------------------------------------------------- Fireface 802, UCX II and UFX FW
     def _build_latter(self, lay):
-        """TotalMix's Settings dialog for the 802 and UCX II: clock, sync inputs and
+        """TotalMix's Settings dialog for latter-family devices: clock, sync inputs and
         AES/S/PDIF/optical options, from st["hw"]. Over FireWire the clock is the unit's own
         until a setting is changed here; the options can't be read from the unit."""
         hw, proto = self.st["hw"], self.dev.proto
@@ -977,7 +1218,7 @@ class SettingsPanel(QWidget):
         self.hw_changed.emit()
 
     def update_latter_status(self, word):
-        """word: the 802's sync status register, or the USB engine's clock report
+        """word: the 802/UFX sync status register, or the USB engine's clock report
         (Engine.status()["dev_status"]), or None."""
         proto = self.dev.proto
         decode = proto.decode_usb_status if self.dev.bus == "USB" else proto.decode_status
@@ -1240,12 +1481,13 @@ class SettingsPanel(QWidget):
     def update_hw_mixer(self, status, engine_error=None):
         """status: Engine.status() dict, or None if the engine is not running (engine_error:
         why it could not be started)."""
+        value, tip = desktop_audio_status(self.dev, self.st, status)
+        self.desktop_audio_label.setText(value)
+        self.desktop_audio_label.setToolTip(tip)
         if status is None:
             self.hw_label.setText("—")
             self.routes_label.setText("—")
             self.eng_label.setText(light(RED, "Stopped"))
-            self.sink_label.setText("—")
-            self.sink_label.setToolTip("")
             self.show_status_note(html.escape(engine_error) if engine_error else
                                   "The hardware keeps its last mix. Start the engine to "
                                   "change it.")
@@ -1264,10 +1506,6 @@ class SettingsPanel(QWidget):
             self.routes_label.setText("—")
         self.eng_label.setText(light(CYAN, "Running") if status["processing"] else
                                light(RED, "Not responding"))
-        value, tip = desktop_audio(
-            self.dev, self.st.get("sinks", sinks.default_list(self.dev)), status)
-        self.sink_label.setText(value)
-        self.sink_label.setToolTip(tip)
         self.show_status_note(note)
         self.eng_btn.setText("Restart engine")
 

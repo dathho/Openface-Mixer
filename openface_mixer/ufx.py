@@ -174,7 +174,8 @@ def usb_commands(settings, st=None):
                      reg(channel, OUT_MUTE, 0), reg(channel, OUT_BALANCE, 0)))
         if c < N_LINE_OUT + 4:
             cmds.append(reg(channel, OUT_LEVEL, o["level"][c]))
-    clock = dict((key, value) for key, _, value in CLOCK_SOURCES).get(settings["clock"], 0)
+    keys = [key for key, _, _ in CLOCK_SOURCES]
+    clock = keys.index(settings["clock"]) if settings["clock"] in keys else 0   # USB takes the index, not the FireWire config bits
     cmds.extend((
         ff802.reg_cmd(REG_CLOCK, clock),
         ff802.reg_cmd(REG_WORD_SINGLE, settings["word_single"]),

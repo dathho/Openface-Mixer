@@ -31,13 +31,15 @@ class SharedMemoryTest(unittest.TestCase):
         fields = re.findall(r"^\tuint32_t (\w+)", LAYOUT, re.M)
         self.assertEqual(fields.index("gui_heartbeat"), engine.HDR_GUI_HEARTBEAT)
         self.assertEqual(fields.index("dev_status2"), engine.HDR_DEV_STATUS2)
+        self.assertEqual(fields.index("exit_when_idle"), engine.HDR_EXIT_WHEN_IDLE)
         # the offsets tests/test_engine_loop.c takes from the struct itself
         self.assertEqual((engine.OFF_GAIN, engine.OFF_OUT_GAIN, engine.OFF_PEAK_SRC,
                           engine.OFF_PEAK_OUT, engine.OFF_DEV_CONFIG, engine.OFF_DEV_CMD,
                           engine.OFF_RMS_SRC, engine.OFF_RMS_OUT, engine.OFF_OVER_SRC,
-                          engine.OFF_OVER_OUT, engine.OFF_PW, engine.SHM_SIZE),
+                          engine.OFF_OVER_OUT, engine.OFF_PW, engine.OFF_CAPTURE_GAIN,
+                          engine.OFF_DESKTOP_LINKS, engine.SHM_SIZE),
                          (64, 70752, 71128, 71880, 72256, 72260, 88644, 89396, 89772, 90524,
-                          90900, 90916))
+                          90900, 90916, 91668, 91700))
         # the meter extras, in this order after the command slots
         self.assertEqual(re.findall(r"^\tfloat (\w+)\[", LAYOUT, re.M)[-4:],
                          ["rms_src", "rms_out", "over_src", "over_out"])
@@ -70,9 +72,12 @@ class SharedMemoryTest(unittest.TestCase):
         e = self.segment()
         self.assertTrue(e.attach())
         struct.pack_into("<3I", e.m, engine.OFF_PW + 4, 1, 3, 2)
+        struct.pack_into("<8I", e.m, engine.OFF_DESKTOP_LINKS, 1, 2, 4, 8, 16, 32, 64, 128)
         with mock.patch.object(e, "pid_alive", return_value=True):
             s = e.status()
         self.assertEqual((s["pipewire"], s["pw_nodes"], s["pw_linked"]), (True, 3, 2))
+        self.assertEqual(s["desktop_play_links"], (1, 2))
+        self.assertEqual(s["desktop_capture_links"], (4, 8, 16, 32, 64, 128))
         e.reload_sinks()
         e.reload_sinks()
         self.assertEqual(struct.unpack_from("<4I", e.m, engine.OFF_PW), (2, 1, 3, 2))
@@ -81,6 +86,30 @@ class SharedMemoryTest(unittest.TestCase):
         struct.pack_into("<I", e.m, engine.OFF_PW, 0xFFFFFFFF)
         e.reload_sinks()
         self.assertEqual(struct.unpack_from("<I", e.m, engine.OFF_PW), (0,))
+
+    def test_capture_gain_is_written_to_its_independent_slot(self):
+        e = self.segment()
+        with mock.patch.object(e, "pid_alive", return_value=True):
+            e.write_capture_gain(5, 0.25)
+        self.assertEqual(struct.unpack_from("<f", e.m, engine.OFF_CAPTURE_GAIN + 5 * 4)[0], 0.25)
+
+    def test_exit_request_can_be_cancelled_by_reattaching(self):
+        e = self.segment()
+        self.assertTrue(e.attach())
+        with mock.patch.object(e, "pid_alive", return_value=True):
+            e.exit_when_idle(True)
+            self.assertEqual(e.header()[engine.HDR_EXIT_WHEN_IDLE], 1)
+            e.exit_when_idle(False)
+            self.assertEqual(e.header()[engine.HDR_EXIT_WHEN_IDLE], 0)
+
+    def test_exit_cancels_engine_still_starting(self):
+        e = self.segment()
+        e._started = True
+        e._process = mock.Mock()
+        e._process.poll.return_value = None
+        with mock.patch.object(e, "has_service", return_value=False):
+            self.assertIsNone(e.exit_when_idle(True))
+        e._process.terminate.assert_called_once_with()
 
     def test_an_engine_from_another_version(self):
         """During an update one side is older for a moment: the window shows the engine as
@@ -137,33 +166,100 @@ class SharedMemoryTest(unittest.TestCase):
         kill.assert_called_once_with(4321, 15)
         self.assertEqual(Path(f.name).stat().st_size, 27396)    # the GUI wrote nothing to it
 
+    def test_stop_also_ends_a_standalone_engine_when_a_service_exists(self):
+        e = self.segment(engine.SHM_VERSION - 1)
+        self.assertTrue(e.attach())
+        struct.pack_into("<I", e.m, 4 * engine.HDR_PID, 4321)
+        with mock.patch.object(e, "has_service", return_value=True), \
+                mock.patch.object(engine.subprocess, "run",
+                                  return_value=mock.Mock(returncode=0)) as run, \
+                mock.patch.object(engine.os, "kill") as kill, \
+                mock.patch.object(engine.Path, "read_text", return_value="openface-mixer-\n"):
+            e.stop()
+        run.assert_called_once()
+        kill.assert_called_once_with(4321, 15)
+
+    def test_stop_reports_service_and_signal_failures(self):
+        e = self.segment()
+        with mock.patch.object(e, "has_service", return_value=True), \
+                mock.patch.object(engine.subprocess, "run",
+                                  return_value=mock.Mock(returncode=1, stderr="access denied")):
+            self.assertEqual(e.stop(), "access denied")
+        with mock.patch.object(e, "has_service", return_value=False), \
+                mock.patch.object(e, "pid", return_value=4321), \
+                mock.patch.object(engine.os, "kill", side_effect=PermissionError("denied")):
+            self.assertIn("denied", e.stop())
+
 
 class ServiceTest(unittest.TestCase):
-    """Starting an engine does not enable it: that waits until the interface has been seen."""
+    """The app starts engines on demand and configures per-device login startup."""
 
-    def run_recorded(self, call, enabled=True):
+    def run_recorded(self, call):
         calls = []
 
         def run(cmd, **_kw):
             calls.append(cmd)
-            return mock.Mock(returncode=int("is-enabled" in cmd and not enabled))
+            return mock.Mock(returncode=0, stdout="enabled\n", stderr="")
         with mock.patch.object(engine.subprocess, "run", run):
             call()
         return [c[2:] for c in calls if c[:2] == ["systemctl", "--user"]]
 
-    def test_start_does_not_enable(self):
+    def test_start_uses_the_service_only_when_the_app_starts(self):
         for key, unit in (("digiface", "openface-mixer-engine.service"),
                           ("ff802", "openface-mixer-engine@ff802.service")):
             e = engine.Engine(DEVICES[key])
-            self.assertEqual(self.run_recorded(e.start), [["cat", unit], ["start", unit]])
-            self.assertEqual(self.run_recorded(e.enable, enabled=False),
-                             [["is-enabled", unit], ["enable", unit]])
-            self.assertEqual(self.run_recorded(e.enable), [["is-enabled", unit]])
+            with mock.patch.object(e, "checkout_binary", return_value=None):
+                self.assertEqual(self.run_recorded(e.start), [["cat", unit], ["start", unit]])
 
-    def test_enable_without_systemd(self):
-        for error in (FileNotFoundError, engine.subprocess.TimeoutExpired("systemctl", 5)):
-            with mock.patch.object(engine.subprocess, "run", side_effect=error):
-                engine.Engine(DEVICES["digiface"]).enable()
+    def test_login_start_enables_and_disables_without_stopping(self):
+        for key in ("digiface", "ff802"):
+            e = engine.Engine(DEVICES[key])
+            self.assertEqual(self.run_recorded(lambda: e.set_login_start(True)),
+                             [["cat", e.dev.service], ["enable", e.dev.service],
+                              ["is-enabled", e.dev.service]])
+            self.assertEqual(self.run_recorded(lambda: e.set_login_start(False)),
+                             [["cat", e.dev.service], ["disable", e.dev.service]])
+
+    def test_login_start_reports_missing_service_and_failures(self):
+        e = engine.Engine(DEVICES["digiface"])
+        with mock.patch.object(e, "has_service", return_value=False):
+            self.assertIn("will not start at login", e.set_login_start(True))
+            self.assertIsNone(e.set_login_start(False))
+        with mock.patch.object(e, "has_service", return_value=True), \
+                mock.patch.object(engine.subprocess, "run",
+                                  return_value=mock.Mock(returncode=1, stderr="access denied")):
+            self.assertIn("access denied", e.set_login_start(True))
+        with mock.patch.object(e, "has_service", side_effect=FileNotFoundError("systemctl")):
+            self.assertIn("systemctl", e.set_login_start(True))
+
+    def test_login_start_reports_static_and_runtime_only_services(self):
+        e = engine.Engine(DEVICES["ufxfw"])
+        for state in ("static", "enabled-runtime"):
+            with self.subTest(state=state), \
+                    mock.patch.object(e, "has_service", return_value=True), \
+                    mock.patch.object(engine.subprocess, "run", side_effect=[
+                        mock.Mock(returncode=0, stderr=""),
+                        mock.Mock(returncode=0, stdout=state + "\n", stderr=""),
+                    ]):
+                self.assertIn("will not start at login", e.set_login_start(True))
+
+    def test_checkout_starts_its_built_engine_instead_of_an_installed_service(self):
+        e = engine.Engine(DEVICES["ufxfw"])
+        with tempfile.TemporaryDirectory() as tmp:
+            binary_path = Path(tmp) / "engine"
+            binary_path.touch(mode=0o755)
+            self._check_checkout_start(e, str(binary_path), tmp)
+
+    def _check_checkout_start(self, e, path, tmp):
+        with mock.patch.object(e, "checkout_binary", return_value=path) as binary, \
+                mock.patch.object(e, "has_service", return_value=True), \
+                mock.patch.object(engine.subprocess, "Popen") as start, \
+                mock.patch.object(engine, "CACHE_DIR", Path(tmp)):
+            ok, _ = e.start()
+        self.assertTrue(ok)
+        binary.assert_called_once_with()
+        self.assertEqual(start.call_args.args[0],
+                         [path, "--device", "ufxfw"])
 
 
 if __name__ == "__main__":

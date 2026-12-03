@@ -92,10 +92,12 @@ class SettingsTest(unittest.TestCase):
                 dev.upgrade_settings(st)
                 st["hw"]["input_fx_send"][0] = -12.0
                 st["solo"]["in"][1] = True
+                st["input_width"][0] = 0.0
                 config.save_state(st, dev)
                 loaded, problem = config.load_state(dev)
                 self.assertIsNone(problem)
                 self.assertEqual(loaded["hw"]["input_fx_send"][:2], [-12.0, None])
+                self.assertEqual(loaded["input_width"][0], 0.0)
                 data = config.matrix_file(dev).read_bytes()
                 offset = 4 + model.N_OUT * model.N_SRC * 4 + model.N_OUT * 4 + 12
                 commands = struct.unpack_from(f"<{config.N_DEV_CMD}I", data, offset)
@@ -136,7 +138,7 @@ class SettingsTest(unittest.TestCase):
                         opt1_out=1, opt2_out=1, aes_pro=1)
         commands = ufx.usb_commands(settings)
         for word in (0x1D060001, 0x080701C2, 0x08080001, 0x3B070001,
-                     0x1E080003, 0x3D201000, 0x3D220001, 0x3D400001,
+                     0x1E080003, 0x3D200004, 0x3D220001, 0x3D400001,
                      0x3D410001, 0x3D420001, 0x3D460001, 0x3F990812):
             self.assertIn(word, commands, hex(word))
         self.assertNotIn(0, commands)

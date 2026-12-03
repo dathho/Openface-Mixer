@@ -106,7 +106,7 @@ class EngineStartTest(WindowCase):
         w._engine_up, w.engine_error = False, None
         self.addCleanup(lambda: (setattr(w, "_engine_due", 0.0), w.pace_timers()))
         self.start = mock.Mock(return_value=(True, "started"))
-        self.stop = mock.Mock()
+        self.stop = mock.Mock(return_value=None)
         for patch in (mock.patch.object(app.time, "sleep", side_effect=AssertionError("slept")),
                       mock.patch.object(w.engine, "start", self.start),
                       mock.patch.object(w.engine, "stop", self.stop)):
@@ -197,6 +197,32 @@ class EngineStartTest(WindowCase):
         self.start.assert_not_called()
         self.stop.assert_not_called()
 
+    def test_desktop_selections_control_login_startup(self):
+        w = self.w
+        old_play, old_capture = w.st["desktop_playback"], w.st["desktop_capture"]
+        self.addCleanup(w.st.__setitem__, "desktop_playback", old_play)
+        self.addCleanup(w.st.__setitem__, "desktop_capture", old_capture)
+        self.addCleanup(setattr, w, "_login_start", None)
+        w._login_start = None
+        with mock.patch.object(w.engine, "set_login_start", return_value=None) as login:
+            w.st["desktop_playback"], w.st["desktop_capture"] = [0], []
+            w.sync_sinks()
+            w.sync_sinks()
+            w.st["desktop_playback"], w.st["desktop_capture"] = [], [{"ch": 0, "stereo": False}]
+            w.sync_sinks()
+            w.st["desktop_capture"] = []
+            w.sync_sinks()
+        self.assertEqual(login.call_args_list, [mock.call(True), mock.call(False)])
+
+    def test_login_start_failure_is_visible(self):
+        w = self.w
+        self.addCleanup(setattr, w, "_login_start", None)
+        w._login_start = None
+        with mock.patch.object(w.engine, "set_login_start", return_value="login failed"), \
+                mock.patch.object(w, "notify") as notify:
+            w.sync_sinks()
+        notify.assert_called_once_with("login failed", stay=True)
+
     def test_an_older_engine_is_replaced_without_waiting(self):
         w = self.w
         with mock.patch.object(w.engine, "outdated", return_value=True):
@@ -223,6 +249,15 @@ class EngineStartTest(WindowCase):
                 mock.patch.object(w, "push_matrix") as push:
             w.poll_engine()
             push.assert_called_once_with()
+
+    def test_failed_stop_is_shown_without_starting_another_engine(self):
+        w = self.w
+        self.stop.return_value = "Could not stop engine"
+        w.restart_engine()
+        self.assertEqual(w.engine_error, "Could not stop engine")
+        self.assertFalse(w._start_timer.isActive())
+        self.assertIn("Could not stop engine", w.settings.status_note.text())
+        self.start.assert_not_called()
 
     def test_the_mix_is_sent_when_the_engine_comes_up(self):
         w = self.w

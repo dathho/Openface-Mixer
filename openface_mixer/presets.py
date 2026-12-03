@@ -3,7 +3,7 @@ of workspaces (everything for one interface)."""
 import json
 from pathlib import Path
 
-from . import arc
+from . import arc, fx
 from .config import BAD_FILE, atomic_write, load_meter_prefs, ready_state
 from .devices import DEVICES
 from .model import N_SLOTS, checked_mix, convert_pan_law, is_index, upgrade_state
@@ -14,8 +14,39 @@ WORKSPACE_FORMAT = "openface-mixer-workspace"
 WORKSPACE_VERSION = 1   # the parts inside have their own (state, presets)
 # never in a workspace: solo, which never survives a restart either, the OSC remote's
 # settings, which belong to this computer's network (a file must not open a port), and the
-# desktop sinks and sources, which this computer's programs play to and record from
-NOT_IN_WORKSPACE = ("solo", "remote", "sinks")
+# desktop sinks and sources and their playback route, which belong to this computer
+NOT_IN_WORKSPACE = ("solo", "remote", "sinks", "desktop_playback", "desktop_capture",
+                    "desktop_capture_levels")
+
+
+def load_channel_fx_presets(path):
+    """Read shared EQ and Dynamics presets, rejecting damaged files without overwriting them."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return {"eq": {}, "dyn": {}}
+    except (ValueError, UnicodeError, RecursionError):
+        raise ValueError("The channel effects preset file is damaged.") from None
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        raise ValueError("The channel effects preset file is damaged or unsupported.")
+    banks = {}
+    for kind in ("eq", "dyn"):
+        bank = data.get(kind)
+        if not isinstance(bank, dict):
+            raise ValueError("The channel effects preset file is damaged.")
+        for name, preset in bank.items():
+            if (not isinstance(name, str) or not name.strip() or not isinstance(preset, dict)
+                    or not isinstance(preset.get("model"), str)
+                    or preset["model"] not in fx.MODELS):
+                raise ValueError("The channel effects preset file is damaged.")
+            model = fx.MODELS[preset["model"]]
+            fx.prepare_channel_preset(kind, preset.get("data"), model, model)
+        banks[kind] = bank
+    return banks
+
+
+def save_channel_fx_presets(path, banks):
+    atomic_write(Path(path), json.dumps({"version": 1, **banks}, indent=1))
 
 
 def read_mix(mix, data):
@@ -130,7 +161,8 @@ def import_workspace(path, dev):
     arc.assignment), and converted from older versions as those are. Raises ValueError, with
     a sentence to show, for a file that is not a workspace, is for another interface or has a
     damaged mix or preset; OSError for one that can't be read. Nothing is changed. The state
-    has no solo, no OSC remote settings and no desktop sinks and sources (NOT_IN_WORKSPACE)."""
+    has no solo, no OSC remote settings, or desktop sinks, sources and playback route
+    (NOT_IN_WORKSPACE)."""
     try:
         data = json.loads(Path(path).read_text())
     except (ValueError, RecursionError):
@@ -148,6 +180,9 @@ def import_workspace(path, dev):
         raise ValueError("The mix in this workspace is damaged.") from None
     st.pop("remote", None)
     st.pop("sinks", None)
+    st.pop("desktop_playback", None)
+    st.pop("desktop_capture", None)
+    st.pop("desktop_capture_levels", None)
     slots, damaged = read_slots(data.get("presets"))
     if damaged:
         raise ValueError("The presets in this workspace are damaged.")

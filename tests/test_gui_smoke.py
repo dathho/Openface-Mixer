@@ -31,10 +31,10 @@ def pump(app):
 
 def exercise(app, w, check):
     """Click through one device's window. check(condition, what) records a failure."""
-    from PySide6.QtWidgets import QMenu, QPushButton
+    from PySide6.QtWidgets import QPushButton
     from openface_mixer import arc, engine, updater
     from openface_mixer.channel_settings import ChannelSettings
-    from openface_mixer.remote_link import autostart_file
+    from openface_mixer.devices import UFX_INPUT_DEVICES
 
     dev = w.dev
     w.show()
@@ -48,10 +48,10 @@ def exercise(app, w, check):
         w.settings_btn.click()
         pump(app)
         check(w.sidebar.is_open() == want_open, f"sidebar open is not {want_open}")
-    w.settings.keys_btn.click()                     # the shortcut list at its bottom
+    w.settings.keys_box.set_collapsed(False)        # the shortcut list at its bottom
     pump(app)
     check(w.settings.keys_list.isVisible(), "the shortcut list did not open")
-    w.settings.keys_btn.click()
+    w.settings.keys_box.set_collapsed(True)
     pump(app)
     # a hidden window stops polling for itself and starts again when it is shown
     polls = (w._meter_timer, w._hw_timer, w._profile_timer)
@@ -63,13 +63,8 @@ def exercise(app, w, check):
     w.show()
     pump(app)
     check(all(t.isActive() for t in polls), "a poll did not start again when shown")
-    # the engine is enabled for login once it reports its interface, not before
-    w.poll_engine()
-    check(w.engine.enabled == 0, "the engine was enabled before the interface was seen")
-    w.engine.hw = "active"
-    w.poll_engine()
-    w.poll_engine()
-    check(w.engine.enabled == 1, f"the engine was enabled {w.engine.enabled} times")
+    check(not hasattr(w, "desktop_strip") and hasattr(w.settings, "desktop_audio_menu"),
+          "the desktop audio output selector is missing")
     # what the other timers do, and every engine state the Status section explains
     w.poll_hw()
     w.poll_profile()
@@ -89,44 +84,24 @@ def exercise(app, w, check):
     w.settings.pw_rate.setCurrentIndex(2)
     w.settings.pw_rate.activated.emit(2)
     pump(app)
-    # a desktop output and input added from the strip menus, and removed again
-    def desktop(strip, pick):
-        menu = QMenu()
-        w.desktop_menu(menu, strip)
-        found = [a for a in menu.actions() if a.text().startswith(pick) and a.isEnabled()]
-        for action in found:
-            action.trigger()
-        menu.deleteLater()
-        pump(app)
-        return found
-
-    before = list(w.st["sinks"])
-    for row in (w.row_play, w.row_in):
-        strip = next((s for s in reversed(row.strips) if desktop(s, "Add desktop")), None)
-        check(strip and len(w.st["sinks"]) == len(before) + 1,
-              f"no desktop output or input added in {row.title}")
-        if strip:
-            desktop(strip, "Remove desktop")
-    check(w.st["sinks"] == before, f"the desktop outputs and inputs: {w.st['sinks']}")
-    # the login entry names the command by its full path (or as found on PATH in a checkout)
-    w.remote_panel.autostart.click()
-    entry = autostart_file(dev.key)
-    check(entry.is_file() and f'" --background --device {dev.key}\n' in entry.read_text(),
-          "the login entry was not written")
-    w.remote_panel.autostart.click()
-    check(not entry.exists(), "the login entry was not removed")
-
     strips = [w.row_in.strips[0], w.row_out.strips[0]]
-    if dev.fx is not None:                          # EQ, Dynamics, Reverb / Echo, Room EQ
+    if dev.fx is not None:                          # EQ and Dynamics
         for strip in strips:
             strip.eq_btn.click()
             strip.dyn_btn.click()
+    if dev.fx is not None or dev.key in UFX_INPUT_DEVICES:
         w.fx_btn.click()
         pump(app)
-        want = {("eq", s.key) for s in strips} | {("dyn", s.key) for s in strips} | {("unit", "")}
+        want = ({("eq", s.key) for s in strips} | {("dyn", s.key) for s in strips}
+                if dev.fx is not None else set())
+        want |= ({("unit", "reverb"), ("unit", "echo")} if dev.key in UFX_INPUT_DEVICES
+                 else {("unit", "")})
         check(set(w.fx_panels) == want, f"effects panels open: {sorted(w.fx_panels)}")
-        check(all(p.window() is w and p.isVisible() for p in w.fx_panels.values()),
-              "an effects panel is not in its row")
+        for key, panel in w.fx_panels.items():
+            floating = key[0] != "unit" or dev.key in UFX_INPUT_DEVICES
+            check(panel.isVisible() and (panel.isWindow() if floating else panel.window() is w),
+                  f"{key} is not in its expected window or row")
+    if dev.fx is not None:
         strips[0].eq_btn.click()                    # the button closes its panel again
         pump(app)
         check(("eq", strips[0].key) not in w.fx_panels, "EQ did not close its panel")
@@ -231,8 +206,11 @@ def fold_rows(app, w, check):
         pump(app)
         w.update_meters()
         for row in folding:
+            strips = [s for s in row.strips if not s.isHidden()]
+            if row is w.row_out and not w.control_mixer.isHidden():
+                strips += w.control_strips
             check(row.folded and row.scroll.height() < row.strips[0].width_px * 2
-                  and all(s.meter.isVisible() and not s.fader.isVisible() for s in row.strips),
+                  and all(s.meter.isVisible() and not s.fader.isVisible() for s in strips),
                   f"{row.title} did not fold at {w.rate} Hz")
         for row in folding:
             row.fold_btn.click()
@@ -272,13 +250,15 @@ def drive(home):
         process."""
         rate = 48000
         hw = "no-device"
-        enabled = 0
 
         def attach(self):
             return False                # no shared memory: the writes do nothing
 
         def outdated(self):
             return False
+
+        def exit_when_idle(self, enabled):
+            pass
 
         def status(self):
             return {"processing": True, "rate": self.rate, "sink_linked": True, "hw": self.hw,
@@ -293,9 +273,6 @@ def drive(home):
 
         def stop(self):
             pass
-
-        def enable(self):
-            self.enabled += 1
 
     def no_subprocess(*_args, **_kwargs):
         raise OSError("the smoke test runs no other programs")

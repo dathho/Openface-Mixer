@@ -752,3 +752,225 @@ same note back with velocity `0x7F` and switched off with `0x00` (tested on the 
 on/off only: lower velocities don't give a dimmer level. While nothing drives them, Talkback and
 Speaker B glow faintly as the ARC's power and USB indicators, and Dim glows faintly once
 TotalMix has connected.
+
+# Selecting and using supported interfaces
+
+This section covers connection choices and known support limitations. Protocol and register
+details for these devices are in the sections above.
+
+## Fireface 802
+
+Connect the 802 over **FireWire** or **USB**. Choose **RME Fireface 802** for FireWire
+(`openface-mixer --device ff802`) or **RME Fireface 802 (USB)** for USB
+(`openface-mixer --device ff802usb`). The two connections keep separate mixes.
+
+Over USB, the 802 must be in **Class Compliant mode** (switch it on at the 802; see its manual).
+The mixer is controlled through the second USB MIDI port, so another program must not hold that
+port open exclusively (sharing it through PipeWire's MIDI bridge is fine). Class Compliant mode
+streams 22 playback channels; all 30 hardware inputs and outputs are in the mix.
+
+Openface Mixer is the source of truth for the 802's DSP: on connect it sends the whole mix and
+all settings, including effects, which are off until enabled. Over FireWire the clock source and
+options are the exception: the app shows the clock the 802 runs from and does not touch the
+settings until one is changed. Don't run `snd-fireface-ctl-service` alongside it.
+
+## Fireface UCX II
+
+The UCX II works over USB in **Class Compliant mode** (see its manual). Choose **RME Fireface
+UCX II** or run `openface-mixer --device ucx2`; its engine is
+`openface-mixer-engine@ucx2`. All 20 inputs, playback channels and outputs are in the mix.
+Openface Mixer sets the UCX II's *CC Mix* option to TotalMix, and sends effects settings as
+configured in the app. The 802 MIDI-port rule applies; do not run oscmix alongside it.
+
+## Fireface UFX family
+
+Choose **RME Fireface UFX**, **UFX II**, **UFX III**, or **UFX+** for USB Class Compliant mode.
+The original UFX also supports FireWire as **RME Fireface UFX (FireWire)**
+(`openface-mixer --device ufxfw`). The USB engine keys are `ufx`, `ufx2`, `ufx3`, and
+`ufxplus`. The UFX+ does not support Thunderbolt.
+
+UFX and UFX II have 30 hardware inputs and outputs at single speed, with 22 USB playback
+channels. UFX III has 94 channels in each direction at single speed, 54 at double speed, and
+34 at quad speed. UFX+ has 94 hardware inputs and outputs at single speed, including MADI, but
+its Desktop Audio is limited to the first 12 USB channels because the selected USB alternate
+setting cannot yet be detected. Playback strips 13–24 require the 24-channel setting.
+
+The original UFX provides 802-style effects controls. UFX II and III channel EQ and Dynamics
+are not exposed. UFX+ provides input FX sends, output FX returns and global Reverb/Delay, but
+not channel EQ or Dynamics. For the USB models, the engine restores its saved or default routing
+on startup and reconnect; it does not read the full hardware mixer. Don't run another mixer at
+the same time.
+
+The UFX+ needs USB Class Compliant mode. With the interface disconnected, select
+SETUP/REV → Options → Hardware/Diagnosis → Interface Mode → CC, then connect USB. Playback FX
+sends, channel EQ/Dynamics and Room EQ are not exposed for UFX+.
+
+The original UFX and UFX II USB mappings follow the public
+[oscmix device implementations](https://github.com/huddx01/oscmix) and the UFX II's published
+USB descriptors. They have not yet been verified on physical units. The UFX III mapping is based
+on the public oscmix mapping and also needs physical verification. The UFX+ implementation has
+not been tested on hardware. Start with monitoring levels low and confirm routing, settings,
+meters and reconnect behavior before relying on USB support.
+
+### UFX over FireWire
+
+Select **RME Fireface UFX (FireWire)** or run `openface-mixer --device ufxfw`. The Linux
+`snd-fireface` driver streams 30, 22 or 14 channels per direction as the sample rate increases;
+the mixer uses the same later-family FireWire protocol as the 802. The settings panel exposes
+the clock, AES input, Optical 2 output, AES output status and word-clock rate; Optical 1 output
+selection remains USB-only. Initial startup and tests were promising, but thorough testing
+remains pending.
+
+## Fireface 800 and 400
+
+Connect the Fireface 800 over **FireWire**, choose **RME Fireface 800** or run
+`openface-mixer --device ff800`. Its 28 inputs, playback channels and outputs are in the mix.
+The 800's settings can't be read back, except the clock source and S/PDIF and optical options.
+Openface Mixer shows those as reported and changes nothing until a setting is changed. That
+first change sends all settings; thereafter Openface Mixer sends its own copy on every connect,
+as TotalMix does. Don't run `snd-fireface-ctl-service` alongside it.
+
+The **Fireface 400** (`openface-mixer --device ff400`) works like the 800 and needs the same
+udev rule. Its 18 inputs, playback channels and outputs are in the mix. Input gains are set from
+the ⚙ on AN 1–4 (the front knobs' last settings can't be read back, so they start at 0 dB). The
+output faders also drive the 400's analog output amplifiers.
+
+## HDSPe RayDAT, AIO, AIO Pro and AES
+
+Choose the card under **Device**, or run `openface-mixer --device raydat`, `aio`, `aiopro` or
+`aes`. The RayDAT has 36 inputs, playback channels and outputs, in card order: AES, S/PDIF, then
+ADAT 1–4. AIO and AIO Pro have analog AN 1/2, phones PH L/R (outputs), AES, S/PDIF and ADAT;
+the optional AI4S/AO4S extension boards are not included. AES has AES 1–16 at every speed.
+
+Cards from before 2022 use the kernel's `snd-hdspm`. Cards from 2022 on need
+[snd-hdspe](https://github.com/Schroedingers-Cat/snd-hdspe) (its `develop` branch); the
+kernel's `snd-hdspm` may claim these cards without running them properly. This age check is
+based on PCI vendor ID `1d18` and is not confirmed, so it only warns. If a newer card works with
+`snd-hdspm`, choose **Use anyway** in Settings. Otherwise install snd-hdspe with DKMS as its
+README describes and blacklist the old driver:
+
+```sh
+echo "blacklist snd-hdspm" | sudo tee /etc/modprobe.d/hdspe.conf
+```
+
+With snd-hdspe, Settings also offers the S/PDIF input, optical S/PDIF out, internal ADAT boards
+(AEB/TEB) and track marker options. The card's first two playback channels are ADAT 1 channels
+1/2, not AES. It has no output faders of its own, so output masters are folded into every send;
+a send and its output level can add up to +6 dB. Don't run `hdspmixer` alongside Openface Mixer.
+With two cards of the same model, Settings lets you choose which one to mix.
+
+## Hardware controls and effects
+
+The hardware panel shows clock source, ADAT or S/PDIF per optical port, and input lock/sync/rate
+status. On the Fireface 802, UCX II and supported UFX models it also exposes AES/S/PDIF and
+optical options. On the Fireface 800 and 400 it exposes line levels and S/PDIF, optical and word
+clock options. On HDSPe cards it exposes clock mode, preferred sync reference, internal rate,
+levels (AIO) and S/PDIF, AES and word clock options.
+
+The Fireface 802's channel settings include phase invert, input level and gain on AN 1–8,
+48V and Inst on AN 9–12, and output level on AN 1–8. The UCX II has phase invert on every
+channel, gain on AN 1–8, 48V on AN 1/2, level on AN 3–8, Hi-Z on AN 3/4, and output level on
+AN 1–6 and the phones.
+
+On the UFX, UFX II and UFX III, input settings include Stereo and FX Send, with Gain, 48V and
+Inst on AN 9–12. UFX II and III also have Gain on AN 1–8; those inputs have reference levels
+on the original UFX. Linked inputs have Width: 1 is stereo, 0 sums to mono, and −1 swaps sides.
+Width affects mixer routing across submixes, not the hardware FX send. Playback settings include
+Stereo and linked-pair Width; the original UFX has playback FX Send there. UFX II and III
+playback FX Send is not supported. Output settings include phase, analog reference levels and
+FX Return. On UFX II and III, input FX Send and output FX Return values are unknown and left
+untouched until set in the app. These FX controls still need hardware verification. Output strips
+remain stereo pairs; independent mono outputs and submixes are not supported.
+
+At the bottom of each input and playback strip, the output button shows the destination that
+strip's fader and pan control. Open it to select a different output or check its sends on and
+off. The selected output name is bold and green when its send is enabled. Enabling a send
+restores its last level, or starts at −60 dB if no level is known. The list uses custom output
+names and includes hidden outputs; mirrored outputs share their source's sends. Selecting an
+output in the global submix selector resets all strips to that output. Solo remains in the
+globally selected submix.
+
+In the settings' **Global** section, **Mute** and **Solo** indicate active channel or group mutes
+and solos. Switch either off to clear those selections temporarily, then on to restore them.
+The remembered selections last for the session until the mix is replaced or another active
+selection is cleared; solos are restored only on visible channels. **Reverb** and **Delay**
+independently switch and indicate the global effects. **FX controls…** opens separate floating
+Reverb and Delay windows; closing one leaves the other open. **FX presets** stores or recalls ten
+named presets containing both effects and the supported channel FX sends and returns.
+
+The **FX** controls and sends/returns vary by device. UFX II/III playback FX controls are
+disabled because their mapping is not established; unknown FX values are left untouched until
+set in the app. UFX+ input FX Send and output FX Return are available, but these controls need
+hardware verification. Each compact input, playback and output strip also has an **FX** switch
+and short send/return fader. Enabling a level restores its last value or starts at −60 dB. On
+UFX II/III, **FX?** and the effect windows identify unknown hardware settings; the app leaves
+them untouched until set. Enabling an effect sends its displayed parameters. A preset with
+unknown values warns on recall and leaves those hardware values unchanged.
+
+On the Fireface 800, the input settings on AN 1 and AN 7–10 include front or rear jack on AN 1,
+7 and 8, 48V on AN 7–10, and Drive, Limiter and Speaker Emulation on the AN 1 instrument input.
+The Fireface 400 has 48V and gain on AN 1/2, and instrument, pad and gain on AN 3/4.
+
+### TotalMix FX effects
+
+On the Fireface 802, original UFX and UCX II, **EQ** and **D** buttons on hardware input and
+output strips open TotalMix's EQ panel (Low Cut and a 3-band parametric EQ) and Dynamics panel
+(compressor, expander and Auto Level). Each opens a floating window; multiple windows can be
+open at once. The windows have separate expandable preset lists shared across channels and
+supported interface models. Each window's **Presets** menu stores, recalls, replaces or deletes
+named presets, including effect on/off switches. If a preset uses settings unavailable on the
+target model, the app shows the adjustments and asks before applying them. **Reset** restores
+that window's model defaults and switches its effects off.
+
+EQ bands 1, 2 and 3 use red, green and blue controls and matching frequency markers on the
+overall response curve. In Dynamics, red controls are for compression and green for expansion.
+The transfer curve is red above the compressor threshold, green below the expander threshold and
+blue between them. A dot follows the channel peak meter along the curve; it is an estimate, not
+a dynamics gain-reduction reading. Output meters may be post-fader. UFX II and III channel EQ
+and Dynamics are not available because their hardware mappings are unverified.
+
+**FX** in the top bar (Ctrl+E) opens Reverb and Echo at the end of the outputs row on the 802
+and UCX II; on the UFX it opens separate windows. Effects are fed by the **FX Send** in each
+input and playback channel's settings and heard through each output's **FX Return**. A muted
+channel, or one left out by a solo, sends nothing to the reverb and echo, and a stereo pair uses
+its left channel's effects on both sides. On the UCX II the outputs also have **Room EQ** (delay,
+volume calibration and 9 bands) and inputs AN 1–4 **Autoset**. Right-click a strip → *Copy
+effects* / *Paste effects* to reuse settings.
+
+## Status and limitations
+
+- The Digiface USB has only been tested at 48 kHz (single speed); its 2x/4x channel counts are
+  untested. Its hardware mixer allows 2048 active routes.
+- Fireface 802 support follows the protocol documented by snd-firewire-ctl-services and has
+  not been checked on a unit. The USB protocol documented by oscmix has not been checked with
+  Openface Mixer on a unit either. The TotalMix FX effects on the 802, original UFX and UCX II
+  follow the same sources and have not been heard on a unit; their dynamics and auto-level
+  gain-reduction meters are not shown.
+- Fireface 800 support comes from snd-firewire-ctl-services and the kernel driver and has not
+  been checked on a unit. See [Fireface 800 not verified on hardware yet](#fireface-800-not-verified-on-hardware-yet).
+- Fireface UCX II support follows oscmix's register documentation, and Fireface 400 support
+  follows snd-firewire-ctl-services; neither has been checked on a unit yet.
+- HDSPe RayDAT, AIO, AIO Pro and AES support is built on `snd-hdspm`, `snd-hdspe`, hdspeconf
+  and alsa-tools' hdspmixer; it has not been checked on a card yet. The driver only accepts
+  mixer changes while playback and recording are opened by the same program (PipeWire or JACK
+  normally do that). TCO and pitch settings are not offered. With the kernel driver an AIO Pro
+  shows up as an AIO, and on an AIO at 88.2 kHz and above the ADAT channels may not line up with
+  their strips; see [AIO, AIO Pro and AES](#aio-aio-pro-and-aes).
+- Meters come from the interface itself: inputs, playback and hardware outputs (post mix).
+- Solo has no PFL / live mode or exclusive mode yet. The Digiface has no EQ, dynamics or reverb.
+- The network remote is checked against TotalMix FX's published OSC addresses and a Q-SYS plugin,
+  not against TotalMix itself; controllers that only speak TotalMix's older bank-based OSC
+  (before version 2.1) are not supported.
+- The ARC USB footswitch is not supported.
+
+### Interfaces not supported yet
+
+| Interface | Why |
+| --- | --- |
+| HDSPe MADI, MADI FX, MADIface USB/XT/Pro | Not implemented yet; the MADI FX also has no Linux mixer driver |
+| Fireface 802 FS | Its Class Compliant mixer protocol is only partially documented |
+| Fireface UCX (original) | Its FireWire mic channel DSP protocol isn't documented for Linux |
+| Babyface Pro FS | The kernel exposes its mixer but no meters; a candidate for later |
+| Babyface, Babyface Pro, Fireface UC | No Linux access to their mixers |
+| HDSP 9632/9652, Multiface, Digiface (PCI), RPM | The older `snd-hdsp` driver: firmware loading and a different mixer; the RPM has no mixer |
+| Digiface Dante, AVB and Ravenna interfaces | Network audio with no Linux control path |

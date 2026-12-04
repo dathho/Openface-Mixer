@@ -164,7 +164,7 @@ class StateFileTest(unittest.TestCase):
         st, problem = config.load_state()
         self.assertIsNone(problem)
         self.assertEqual(st["desktop_endpoints"], [])
-        self.assertEqual(st["desktop_capture"], [])
+        self.assertEqual(sinks.active_capture_ports(st["desktop_endpoints"]), [])
 
     def test_round_trip(self):
         st = good_state()
@@ -267,7 +267,7 @@ class DeviceStateTest(unittest.TestCase):
                 both = dev.all_channels("play") & dev.all_channels("out")
                 self.assertEqual(self.routes(st), {("play", c, c) for c in both})
                 mono, _stereo = sinks.capture_choices(dev)
-                self.assertEqual(st["desktop_capture"],
+                self.assertEqual(st["desktop_endpoints"][0]["inputs"],
                                  [{"ch": mono[0][0], "stereo": False}] if mono else [])
                 self.assertEqual(sinks.active_playback_pairs(st["desktop_endpoints"]),
                                  sinks.playback_pairs(dev)[:1])

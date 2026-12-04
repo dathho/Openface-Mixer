@@ -17,6 +17,7 @@ struct audio_test {
 	jack_port_t *app_out[CHANNELS];
 	atomic_uint capture_frames[SPEEDS];
 	atomic_uint playback_frames[SPEEDS];
+	atomic_uint reduced_playback_frames;
 	atomic_uint silent_frames[SPEEDS];
 	atomic_uint capture_silent_frames;
 	atomic_uint quarter_frames;
@@ -49,7 +50,7 @@ static int hardware_playback(jack_nframes_t frames, void *userdata)
 {
 	struct audio_test *t = userdata;
 	for (int speed = 0; speed < SPEEDS; speed++) {
-		int matches = 1, silent = 1;
+		int matches = 1, silent = 1, reduced = speed == 0;
 		int watching = speed == 0 && atomic_load(&t->watch_playback);
 		unsigned int dropouts = 0, invalid = 0;
 		for (int ch = 0; ch < CHANNELS; ch++) {
@@ -57,6 +58,7 @@ static int hardware_playback(jack_nframes_t frames, void *userdata)
 			for (jack_nframes_t n = 0; n < frames; n++) {
 				matches &= in[n] == playback_value[ch];
 				silent &= in[n] == 0.0f;
+				reduced &= in[n] == playback_value[ch] * 0.125f;
 				if (watching && in[n] != playback_value[ch])
 					dropouts++;
 				if (!(in[n] >= 0.0f && in[n] <= playback_value[ch] + 0.0001f))
@@ -73,6 +75,8 @@ static int hardware_playback(jack_nframes_t frames, void *userdata)
 			atomic_fetch_add(&t->playback_frames[speed], frames);
 		if (silent)
 			atomic_fetch_add(&t->silent_frames[speed], frames);
+		if (reduced)
+			atomic_fetch_add(&t->reduced_playback_frames, frames);
 	}
 	return 0;
 }
@@ -187,13 +191,29 @@ static int set_capture_source(const char *path, int remapped)
 
 int main(int argc, char **argv)
 {
-	if (argc == 2 && strcmp(argv[1], "--hardware") == 0) {
+	if (argc == 2 && (strcmp(argv[1], "--hardware") == 0 ||
+			  strcmp(argv[1], "--hardware-report") == 0)) {
 		struct audio_test hardware = { 0 };
 		jack_client_t *capture = NULL, *playback = NULL;
 		if (open_hardware(&hardware, &capture, &playback))
 			return 1;
 		puts("hardware ready");
 		fflush(stdout);
+		if (strcmp(argv[1], "--hardware-report") == 0) {
+			while (atomic_load(&hardware.playback_frames[0]) < 4096)
+				usleep(100000);
+			puts("playback received");
+			fflush(stdout);
+			while (atomic_load(&hardware.reduced_playback_frames) < 4096)
+				usleep(100000);
+			puts("reduced playback received");
+			fflush(stdout);
+			atomic_store(&hardware.silent_frames[0], 0);
+			while (atomic_load(&hardware.silent_frames[0]) < 4096)
+				usleep(100000);
+			puts("muted playback received");
+			fflush(stdout);
+		}
 		for (;;)
 			pause();
 	}

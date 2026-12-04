@@ -8,7 +8,7 @@ from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea,
-    QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QSizePolicy, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import hdspe, sinks, theme, updater
@@ -98,18 +98,24 @@ def light(color, text=""):
 def desktop_audio_status(dev, st, status):
     """Status and per-selection hardware links, not application connections."""
     entries = []
-    for port in st["desktop_capture"]:
-        ch, stereo = port["ch"], port["stereo"]
-        name = dev.pair_label("in", ch, 1) if stereo else dev.chan_label("in", ch, 1)
-        original = sinks.capture_identity(port) // 2
-        if original != ch:
-            identity = (dev.pair_label("in", original, 1) if stereo
-                        else dev.chan_label("in", original, 1))
-            name += f" (device {identity})"
-        entries.append(("Input", name, "desktop_capture_links", sinks.capture_identity(port)))
-    for ch in sinks.active_playback_pairs(st.get("desktop_endpoints", [])):
-        pcm = dev.pcm_channels("play", 1).index(ch)
-        entries.append(("Output", dev.pair_label("play", ch, 1), "desktop_play_links", pcm // 2))
+    for endpoint in st.get("desktop_endpoints") or []:
+        if not endpoint["enabled"]:
+            continue
+        for port in endpoint.get("inputs", []):
+            ch, stereo = port["ch"], port["stereo"]
+            name = dev.pair_label("in", ch, 1) if stereo else dev.chan_label("in", ch, 1)
+            original = sinks.capture_identity(port) // 2
+            if original != ch:
+                identity = (dev.pair_label("in", original, 1) if stereo
+                            else dev.chan_label("in", original, 1))
+                name += f" (device {identity})"
+            entries.append(("Input", f"{endpoint['name']}: {name}",
+                            "desktop_capture_links", sinks.capture_identity(port)))
+        if endpoint["enabled"]:
+            for ch in endpoint["pairs"]:
+                pcm = dev.pcm_channels("play", 1).index(ch)
+                entries.append(("Output", f"{endpoint['name']}: {dev.pair_label('play', ch, 1)}",
+                                "desktop_play_links", pcm // 2))
     if not entries:
         return light(OFF, "None selected"), "No Desktop Audio hardware ports selected."
 
@@ -136,14 +142,14 @@ def desktop_audio_status(dev, st, status):
 
 
 class DesktopEndpointEditor(QDialog):
-    """Create or edit one named playback endpoint and its ordered stereo-pair mapping."""
+    """Create or edit one named duplex desktop device."""
 
     def __init__(self, dev, endpoints, endpoint=None, parent=None):
         super().__init__(parent)
         self.dev = dev
         self.original = endpoint
         self._endpoints = endpoints
-        self.setWindowTitle("Desktop playback device")
+        self.setWindowTitle("Desktop Audio device")
         layout = QVBoxLayout(self)
         form = QGridLayout()
         form.addWidget(QLabel("Device name"), 0, 0)
@@ -160,13 +166,63 @@ class DesktopEndpointEditor(QDialog):
         layout.addLayout(form)
         self.pairs_grid = QGridLayout()
         layout.addLayout(self.pairs_grid)
+        input_row = QHBoxLayout()
+        input_row.addWidget(QLabel("Hardware inputs"))
+        self.input_menu = QMenu(self)
+        self.input_none_action = QAction("None", self)
+        self.input_none_action.triggered.connect(self._inputs_none)
+        self.input_menu.addAction(self.input_none_action)
+        selected = {(port["ch"], port["stereo"])
+                    for port in (endpoint or {}).get("inputs", [])}
+        self.input_actions = {}
+        self.selected_inputs = set(selected)
+        for title, choices in zip(("Mono", "Stereo"), sinks.capture_choices(dev)):
+            menu = self.input_menu.addMenu(title)
+            for ch, stereo in choices:
+                label = (dev.pair_label("in", ch, 1) if stereo else
+                         dev.chan_label("in", ch, 1))
+                action = QAction(label, self)
+                action.setCheckable(True)
+                action.setChecked((ch, stereo) in selected)
+                action.toggled.connect(
+                    lambda on, ch=ch, stereo=stereo: self._input_toggled(ch, stereo, on))
+                menu.addAction(action)
+                self.input_actions[(ch, stereo)] = action
+        self.input_btn = QToolButton()
+        self.input_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.input_btn.setPopupMode(QToolButton.InstantPopup)
+        self.input_btn.setMenu(self.input_menu)
+        input_row.addWidget(self.input_btn, 1)
+        layout.addLayout(input_row)
+        self._refresh_inputs()
         self.layout_combo.currentIndexChanged.connect(self._build_pairs)
         self._build_pairs()
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        self.resize(420, 120)
+        self.resize(440, 220)
+
+    def _input_toggled(self, ch, stereo, checked):
+        choice = (ch, stereo)
+        if checked:
+            self.selected_inputs.add(choice)
+        else:
+            self.selected_inputs.discard(choice)
+        self._refresh_inputs()
+
+    def _inputs_none(self):
+        self.selected_inputs.clear()
+        for action in self.input_actions.values():
+            action.blockSignals(True)
+            action.setChecked(False)
+            action.blockSignals(False)
+        self._refresh_inputs()
+
+    def _refresh_inputs(self):
+        labels = [self.input_actions[choice].text() for choice in self.input_actions
+                  if choice in self.selected_inputs]
+        self.input_btn.setText(", ".join(labels) if labels else "None")
 
     def _build_pairs(self):
         while self.pairs_grid.count():
@@ -213,8 +269,18 @@ class DesktopEndpointEditor(QDialog):
             return None
         identity = self.original["id"] if self.original else sinks.new_endpoint(
             name, self.layout_combo.currentData(), pairs)["id"]
+        inputs = [{"ch": ch, "stereo": stereo}
+                  for ch, stereo in sinks.capture_choices(self.dev)[0] +
+                  sinks.capture_choices(self.dev)[1] if (ch, stereo) in self.selected_inputs]
+        if sum(2 if port["stereo"] else 1 for port in inputs) > sinks.MAX_CAPTURE_CHANNELS:
+            QMessageBox.warning(self, "Desktop Audio device",
+                                f"Select at most {sinks.MAX_CAPTURE_CHANNELS} input channels "
+                                "per device "
+                                "(each stereo input counts as two).")
+            return None
         return {"id": identity, "name": name, "layout": self.layout_combo.currentData(),
-                "pairs": pairs, "enabled": self.original["enabled"] if self.original else True}
+                "pairs": pairs, "enabled": self.original["enabled"] if self.original else True,
+                "inputs": inputs}
 
     def accept(self):
         self.result_endpoint = self.endpoint()
@@ -223,13 +289,13 @@ class DesktopEndpointEditor(QDialog):
 
 
 class DesktopEndpointsDialog(QDialog):
-    """Manage separate desktop playback devices; unchecked entries remain saved but inactive."""
+    """Manage named duplex desktop devices; unchecked entries remain inactive."""
 
     def __init__(self, dev, endpoints, parent=None):
         super().__init__(parent)
         self.dev = dev
         self.endpoints = [dict(endpoint, pairs=list(endpoint["pairs"])) for endpoint in endpoints]
-        self.setWindowTitle("Desktop playback devices")
+        self.setWindowTitle("Desktop Audio devices")
         layout = QVBoxLayout(self)
         self.items = QListWidget()
         self.items.itemChanged.connect(self._enabled_changed)
@@ -258,10 +324,14 @@ class DesktopEndpointsDialog(QDialog):
         self.items.blockSignals(True)
         self.items.clear()
         for endpoint in self.endpoints:
-            detail = ", ".join(self.dev.pair_label("play", ch, 1)
+            output = ", ".join(self.dev.pair_label("play", ch, 1)
                                for ch in endpoint["pairs"])
-            item = QListWidgetItem(
-                f"{endpoint['name']} — {sinks.LAYOUT_NAMES[endpoint['layout']]} — {detail}")
+            inputs = ", ".join(
+                self.dev.pair_label("in", port["ch"], 1) if port["stereo"] else
+                self.dev.chan_label("in", port["ch"], 1)
+                for port in endpoint.get("inputs", []))
+            detail = (f"Out: {output or 'None'} · In: {inputs or 'None'}")
+            item = QListWidgetItem(f"{endpoint['name']} — {detail}")
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsSelectable |
                           Qt.ItemIsEnabled)
             item.setCheckState(Qt.Checked if endpoint["enabled"] else Qt.Unchecked)
@@ -316,9 +386,9 @@ class DesktopEndpointsDialog(QDialog):
         checked = sinks.checked_endpoints(self.endpoints, self.dev)
         if len(checked) != len(self.endpoints):
             QMessageBox.warning(
-                self, "Desktop playback devices",
-                "Each enabled device must use available hardware pairs that are not assigned "
-                "to another enabled device.")
+                self, "Desktop Audio devices",
+                "Each enabled device must use available hardware output pairs that are not "
+                "assigned to another enabled device.")
             return
         self.endpoints = checked
         super().accept()
@@ -756,60 +826,94 @@ class SettingsPanel(QWidget):
 
     def _build_desktop_audio(self, lay):
         box = Section("DESKTOP AUDIO")
+        box.setObjectName("desktopAudio")
         grid = QGridLayout(box)
-        grid.addWidget(key_label("Hardware outputs"), 1, 0)
+        self.desktop_audio_box = box
+        content = QWidget()
+        controls = QGridLayout(content)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(0)
+        self.desktop_audio_key = key_label("Devices")
+        controls.addWidget(self.desktop_audio_key, 0, 0)
         self.desktop_audio_btn = QToolButton()
         self.desktop_audio_btn.setFont(font(size=9))
         self.desktop_audio_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.desktop_audio_btn.clicked.connect(self._desktop_audio_manage)
         self.desktop_audio_btn.setToolTip(
-            "Create, name, map, enable or disable separate virtual playback devices. "
-            "Each device exposes its selected surround layout to desktop applications.")
-        grid.addWidget(self.desktop_audio_btn, 1, 1)
-        grid.addWidget(key_label("Hardware inputs"), 0, 0)
-        self.desktop_capture_menu = QMenu(self)
-        self.desktop_capture_none_action = QAction("None", self)
-        self.desktop_capture_none_action.triggered.connect(self._desktop_capture_none)
-        self.desktop_capture_menu.addAction(self.desktop_capture_none_action)
-        selected_capture = {(sinks.capture_identity(p) // 2, p["stereo"])
-                            for p in self.st["desktop_capture"]}
-        self.desktop_capture_actions = {}
-        for title, choices in zip(("Mono", "Stereo"), sinks.capture_choices(self.dev)):
-            menu = self.desktop_capture_menu.addMenu(title)
-            for ch, stereo in choices:
-                label = (self.dev.pair_label("in", ch, 1) if stereo else
-                         self.dev.chan_label("in", ch, 1))
-                action = QAction(label, self)
-                action.setCheckable(True)
-                action.setChecked((ch, stereo) in selected_capture)
-                action.toggled.connect(
-                    lambda on, ch=ch, stereo=stereo: self._desktop_capture_toggled(ch, stereo, on))
-                menu.addAction(action)
-                self.desktop_capture_actions[(ch, stereo)] = action
-        self.desktop_capture_btn = QToolButton()
-        self.desktop_capture_btn.setFont(font(size=9))
-        self.desktop_capture_btn.setPopupMode(QToolButton.InstantPopup)
-        self.desktop_capture_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.desktop_capture_btn.setMenu(self.desktop_capture_menu)
-        self.desktop_capture_btn.setToolTip(
-            "Expose selected hardware capture channels as separate desktop input devices. "
-            "The choices identify the devices; their hardware sources can be changed on the "
-            "Desktop Audio input strips. Adding or removing devices disconnects application "
-            "links on the routing block.")
-        grid.addWidget(self.desktop_capture_btn, 0, 1)
-        grid.setColumnStretch(1, 1)
+            "Create and manage named desktop devices. Each device is configured for hardware "
+            "inputs and outputs together.")
+        controls.addWidget(self.desktop_audio_btn, 0, 1)
+        self.desktop_audio_devices = QListWidget()
+        self.desktop_audio_devices.setSelectionMode(QListWidget.NoSelection)
+        self.desktop_audio_devices.setFont(font(size=9))
+        self.desktop_audio_devices.setTextElideMode(Qt.ElideRight)
+        self.desktop_audio_devices.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.desktop_audio_devices.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.desktop_audio_devices.itemDoubleClicked.connect(self._desktop_audio_edit)
+        self.desktop_audio_devices.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.desktop_audio_devices.customContextMenuRequested.connect(self._desktop_audio_menu)
+        controls.addWidget(self.desktop_audio_devices, 1, 0, 1, 2)
+        controls.setColumnStretch(1, 1)
+        grid.addWidget(content, 0, 0, Qt.AlignTop)
+        box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         self._refresh_desktop_audio_button()
-        self._refresh_desktop_capture_button()
         lay.addWidget(box)
 
     def _desktop_audio_manage(self):
         dialog = DesktopEndpointsDialog(self.dev, self.st.get("desktop_endpoints") or [], self)
         if dialog.exec() == QDialog.Accepted:
-            checked = sinks.checked_endpoints(dialog.endpoints, self.dev)
-            if checked != self.st["desktop_endpoints"]:
-                self.st["desktop_endpoints"] = checked
-                self._refresh_desktop_audio_button()
-                self.desktop_audio_changed.emit()
+            self._desktop_audio_apply(dialog.endpoints)
+
+    def _desktop_audio_edit(self, item):
+        index = self.desktop_audio_devices.row(item)
+        endpoints = self.st.get("desktop_endpoints") or []
+        if not 0 <= index < len(endpoints):
+            return
+        endpoint = endpoints[index]
+        if not endpoint["enabled"]:
+            self._desktop_audio_manage()
+            return
+        editor = DesktopEndpointEditor(self.dev, endpoints, endpoint, self)
+        if editor.exec() == QDialog.Accepted:
+            updated = list(endpoints)
+            updated[index] = editor.result_endpoint
+            self._desktop_audio_apply(updated)
+
+    def _desktop_audio_menu(self, pos):
+        menu = QMenu(self.desktop_audio_devices)
+        item = self.desktop_audio_devices.itemAt(pos)
+        index = self.desktop_audio_devices.row(item) if item else -1
+        endpoints = self.st.get("desktop_endpoints") or []
+        if 0 <= index < len(endpoints):
+            endpoint = endpoints[index]
+            enabled = endpoint["enabled"]
+            toggle = menu.addAction("Disable" if enabled else "Enable")
+            toggle.triggered.connect(lambda: self._desktop_audio_toggle(endpoint["id"]))
+            menu.addSeparator()
+        menu.addAction("Manage devices…").triggered.connect(self._desktop_audio_manage)
+        menu.exec(self.desktop_audio_devices.viewport().mapToGlobal(pos))
+
+    def _desktop_audio_toggle(self, identity):
+        endpoints = self.st.get("desktop_endpoints") or []
+        for index, endpoint in enumerate(endpoints):
+            if endpoint["id"] == identity:
+                updated = list(endpoints)
+                updated[index] = dict(endpoint, enabled=not endpoint["enabled"])
+                self._desktop_audio_apply(updated)
+                return
+
+    def _desktop_audio_apply(self, endpoints):
+        checked = sinks.checked_endpoints(endpoints, self.dev)
+        if len(checked) != len(endpoints):
+            QMessageBox.warning(
+                self, "Desktop Audio devices",
+                "Each enabled device must use available hardware output pairs that are not "
+                "assigned to another enabled device.")
+            return
+        if checked != self.st["desktop_endpoints"]:
+            self.st["desktop_endpoints"] = checked
+            self._refresh_desktop_audio_button()
+            self.desktop_audio_changed.emit()
 
     def _desktop_audio_none(self):
         if self.st["desktop_endpoints"]:
@@ -818,36 +922,30 @@ class SettingsPanel(QWidget):
             self.desktop_audio_changed.emit()
 
     def _refresh_desktop_audio_button(self):
-        enabled = [endpoint["name"] for endpoint in (self.st.get("desktop_endpoints") or [])
-                   if endpoint["enabled"]]
-        self.desktop_audio_btn.setText(", ".join(enabled) if enabled else "None")
-
-    def _desktop_capture_toggled(self, ch, stereo, checked):
-        selected = [p for p in self.st["desktop_capture"]
-                    if sinks.capture_identity(p) != sinks.capture_slot(ch, stereo)]
-        if checked:
-            selected.append({"ch": ch, "stereo": stereo})
-        self.st["desktop_capture"] = sinks.checked_capture_ports(selected, self.dev)
-        self._refresh_desktop_capture_button()
-        self.desktop_audio_changed.emit()
-
-    def _desktop_capture_none(self):
-        self.st["desktop_capture"] = []
-        for action in self.desktop_capture_actions.values():
-            action.blockSignals(True)
-            action.setChecked(False)
-            action.blockSignals(False)
-        self._refresh_desktop_capture_button()
-        self.desktop_audio_changed.emit()
-
-    def _refresh_desktop_capture_button(self):
-        labels = [f"{action.text()} ({'stereo' if stereo else 'mono'})"
-                  for (_ch, stereo), action in self.desktop_capture_actions.items()
-                  if action.isChecked()]
-        self.desktop_capture_btn.setText(", ".join(labels) if labels else "None")
-        available = len(self.st["desktop_capture"]) < sinks.MAX_DESKTOP_SOURCES
-        for action in self.desktop_capture_actions.values():
-            action.setEnabled(action.isChecked() or available)
+        endpoints = self.st.get("desktop_endpoints") or []
+        show_controls = not endpoints
+        self.desktop_audio_key.setVisible(show_controls)
+        self.desktop_audio_btn.setVisible(show_controls)
+        self.desktop_audio_btn.setText("None")
+        self.desktop_audio_devices.clear()
+        for endpoint in endpoints:
+            output = ", ".join(self.dev.pair_label("play", ch, 1)
+                               for ch in endpoint["pairs"]) if endpoint["enabled"] else "None"
+            inputs = ", ".join(self.dev.pair_label("in", p["ch"], 1) if p["stereo"] else
+                               self.dev.chan_label("in", p["ch"], 1)
+                               for p in endpoint.get("inputs", [])) or "None"
+            active = endpoint["enabled"]
+            item = QListWidgetItem(endpoint["name"])
+            item.setToolTip(f"{endpoint['name']}\n{'Active' if active else 'Disabled'}"
+                            f" · Out: {output} · In: {inputs}\n"
+                            "Double-click to edit or manage; right-click for device actions.")
+            if not active:
+                item.setForeground(QColor(theme.MUTED))
+            self.desktop_audio_devices.addItem(item)
+        height = sum(self.desktop_audio_devices.sizeHintForRow(i)
+                     for i in range(self.desktop_audio_devices.count()))
+        self.desktop_audio_devices.setFixedHeight(
+            height + 2 * self.desktop_audio_devices.frameWidth() if endpoints else 0)
 
     def add_control_room(self, section):
         """The main window's Control Room section, between the device sections and Display."""

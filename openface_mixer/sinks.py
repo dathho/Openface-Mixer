@@ -1,7 +1,7 @@
-"""Named desktop playback endpoints and hardware capture sources. No Qt.
+"""Named full-duplex desktop audio devices. No Qt.
 
-Endpoint mappings are written to sinks.conf for the engine to expose as separate PipeWire
-Audio/Sink nodes, linked to the selected physical interface playback channels.
+Endpoint mappings are written to sinks.conf for the engine to expose as PipeWire devices linked
+to the selected physical interface playback and capture channels.
 """
 import re
 import uuid
@@ -12,6 +12,7 @@ KINDS = ("sink", "source")
 MAX = 32                # maximum stored legacy sink/source names
 MAX_DESKTOP_PAIRS = 32  # limit for the legacy aggregate sink selection
 MAX_DESKTOP_SOURCES = 32
+MAX_CAPTURE_CHANNELS = 32
 MAX_DESKTOP_ENDPOINTS = 16
 NAME_MAX = 60
 DESC_BYTES = 95         # what the engine takes (struct pw_node_cfg's desc, without the NUL)
@@ -98,25 +99,25 @@ def checked_playback_ports(channels, dev):
     return [ch for ch in playback_pairs(dev) if ch in selected][:MAX_DESKTOP_PAIRS]
 
 
-def new_endpoint(name, layout, pairs, enabled=True):
-    """A playback endpoint with a stable identifier independent of its display name."""
+def new_endpoint(name, layout, pairs, enabled=True, inputs=None):
+    """A desktop device with a stable identifier independent of its display name."""
     return {"id": uuid.uuid4().hex[:16], "name": clean_name(name), "layout": layout,
-            "pairs": list(pairs), "enabled": enabled}
+            "pairs": list(pairs), "enabled": enabled, "inputs": list(inputs or [])}
 
 
 def default_endpoints(dev):
-    """The first PCM playback pair, preserving the historical fresh-install default."""
+    """The first playback pair, preserving the historical fresh-install default."""
     endpoint = new_endpoint("Openface Mixer Playback", "stereo", [default_pair(dev)])
     endpoint["id"] = "default"
     return [endpoint]
 
 
 def checked_endpoints(endpoints, dev):
-    """Valid per-interface desktop playback endpoints, in saved order."""
+    """Valid per-interface duplex desktop devices, in saved order."""
     if not isinstance(endpoints, list):
         return []
     available = set(playback_pairs(dev))
-    result, ids, assigned = [], set(), set()
+    result, ids, assigned, capture_ids = [], set(), set(), set()
     for endpoint in endpoints[:MAX_DESKTOP_ENDPOINTS]:
         if not isinstance(endpoint, dict):
             continue
@@ -139,9 +140,13 @@ def checked_endpoints(endpoints, dev):
             continue
         if endpoint["enabled"]:
             assigned.update(pairs)
+        remaining_inputs = MAX_DESKTOP_SOURCES - len(capture_ids)
+        inputs = checked_capture_ports(endpoint.get("inputs", []), dev, capture_ids)
+        inputs = inputs[:remaining_inputs]
+        capture_ids.update(capture_identity(port) for port in inputs)
         ids.add(identity)
         result.append({"id": identity, "name": name, "layout": code,
-                       "pairs": list(pairs), "enabled": endpoint["enabled"]})
+                       "pairs": list(pairs), "enabled": endpoint["enabled"], "inputs": inputs})
     return result
 
 
@@ -153,8 +158,16 @@ def active_playback_pairs(endpoints):
                    for ch in endpoint["pairs"]})
 
 
-def playback_node_name(endpoint):
-    return f"ofm_sink_{endpoint['id']}"
+def active_capture_ports(endpoints):
+    """Selected input channels from enabled devices, preserving endpoint order."""
+    if not isinstance(endpoints, list):
+        return []
+    return [port for endpoint in endpoints if endpoint["enabled"]
+            for port in endpoint.get("inputs", [])]
+
+
+def playback_node_name(endpoint, dev):
+    return f"ofm_sink_{endpoint['id']}_{dev.key}"
 
 
 def migrate_playback(channels, dev):
@@ -184,13 +197,14 @@ def capture_choices(dev):
     return mono, stereo
 
 
-def checked_capture_ports(ports, dev):
+def checked_capture_ports(ports, dev, used_ids=None):
     """Selected capture devices in stable identity order; sources may be shared."""
     if not isinstance(ports, list):
         return []
     mono, stereo = capture_choices(dev)
     choices = set(mono + stereo)
     selected = {}
+    occupied = used_ids if used_ids is not None else set()
     for port in ports:
         if not isinstance(port, dict):
             continue
@@ -202,12 +216,22 @@ def checked_capture_ports(ports, dev):
             continue
         if (identity // 2, paired) not in choices or identity in selected:
             continue
+        if identity in occupied:
+            identity = next((candidate for candidate in order_capture_slots(choices, paired)
+                             if candidate not in occupied and candidate not in selected), None)
+            if identity is None:
+                continue
         item = {"ch": ch, "stereo": paired}
         if identity != capture_slot(ch, paired):
             item["id"] = identity
         selected[identity] = item
     order = [capture_slot(ch, paired) for ch, paired in mono + stereo]
     return [selected[identity] for identity in order if identity in selected][:MAX_DESKTOP_SOURCES]
+
+
+def order_capture_slots(choices, stereo):
+    """Available gain identities for one capture width, in channel order."""
+    return [capture_slot(ch, paired) for ch, paired in choices if paired == stereo]
 
 
 def capture_slot(ch, stereo):
@@ -228,9 +252,12 @@ def checked_capture_levels(levels):
             and (value is None or (is_num(value) and FADER_MIN_DB <= value <= FADER_MAX_DB))}
 
 
-def capture_levels_text(dev, ports, levels):
+def capture_levels_text(dev, endpoints, levels):
     lines = ["# Desktop recording gains. Written by Openface Mixer."]
-    for port in checked_capture_ports(ports, dev):
+    ports = (active_capture_ports(endpoints) if endpoints and
+             isinstance(endpoints[0], dict) and "inputs" in endpoints[0]
+             else checked_capture_ports(endpoints, dev))
+    for port in ports:
         slot = capture_identity(port)
         entry = {"kind": "source", **port}
         gain = db2lin(levels.get(str(slot), 0.0))
@@ -302,7 +329,7 @@ def checked(lst, dev):
 
 
 def file_text(lst, dev, playback_ports=None, capture_ports=None, desktop_endpoints=None):
-    """Port definitions for the desktop sink and capture sources."""
+    """Port definitions for the desktop devices and their input/output routes."""
     if desktop_endpoints is None:
         playback_ports = checked_playback_ports(playback_ports, dev)
     else:
@@ -319,9 +346,19 @@ def file_text(lst, dev, playback_ports=None, capture_ports=None, desktop_endpoin
                 e = configured.get(ch) or {"kind": "sink", "ch": ch, "stereo": True,
                                             "name": dev.pair_label("play", ch, 1)}
                 values.extend(str(value) for pair in pcm_map(dev, e) for value in pair)
-            node = playback_node_name(endpoint)
-            lines.append(f"sink-device {node} {endpoint['layout']} {' '.join(values)} "
-                         f"{endpoint['name']}")
+            node = playback_node_name(endpoint, dev)
+            lines.append(f"sink-device {node} {endpoint['layout']} "
+                         f"{' '.join(values)} {endpoint['name']}")
+            for port in endpoint["inputs"]:
+                identity, stereo = capture_identity(port), port["stereo"]
+                ch = identity // 2
+                label = (dev.pair_label("in", ch, 1) if stereo else
+                         dev.chan_label("in", ch, 1))
+                entry = {"kind": "source", **port, "name": clean_name(
+                    f"{endpoint['name']} Input {label}")}
+                pcm = " ".join(f"{a} {b}" for a, b in pcm_map(dev, entry))
+                lines.append(f"source-device {playback_node_name(endpoint, dev)} "
+                             f"{node_name(dev, entry)} {pcm} {description(entry['name'])}")
     else:
         for ch in playback_ports:
             e = configured.get(ch)

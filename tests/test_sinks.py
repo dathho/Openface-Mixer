@@ -167,14 +167,14 @@ class ListTest(unittest.TestCase):
         endpoints = sinks.checked_endpoints([studio, booth, *invalid], self.dig)
         self.assertEqual(endpoints, [
             {"id": "studio_a", "name": "Studio A", "layout": "5.1",
-             "pairs": [0, 2, 4], "enabled": True},
-            {**booth, "name": "Booth"},
+             "pairs": [0, 2, 4], "enabled": True, "inputs": []},
+            {**booth, "name": "Booth", "inputs": []},
         ])
         self.assertEqual(sinks.active_playback_pairs(endpoints), [0, 2, 4])
         conflicting = {**booth, "id": "conflict", "enabled": True}
         self.assertEqual(len(sinks.checked_endpoints([studio, conflicting], self.dig)), 1)
 
-    def test_named_endpoint_file_keeps_devices_separate_and_none_creates_no_sink(self):
+    def test_named_endpoint_file_keeps_devices_separate(self):
         studio = {"id": "studio_a", "name": "Studio A", "layout": "5.1",
                   "pairs": [0, 2, 4], "enabled": True}
         booth = {"id": "booth", "name": "Booth", "layout": "cube",
@@ -182,11 +182,29 @@ class ListTest(unittest.TestCase):
         text = sinks.file_text([], self.dig, desktop_endpoints=[studio, booth])
         devices = [line for line in text.splitlines() if line.startswith("sink-device ")]
         self.assertEqual(len(devices), 2)
-        self.assertIn("sink-device ofm_sink_studio_a 5.1 0 1 0 1 0 1 2 3", devices[0])
+        self.assertIn("sink-device ofm_sink_studio_a_digiface 5.1 0 1 0 1 0 1 2 3",
+                      devices[0])
         self.assertTrue(devices[0].endswith("Studio A"))
         self.assertTrue(devices[1].endswith("Booth"))
-        self.assertEqual(sinks.file_text([], self.dig, desktop_endpoints=[]).count("sink-device"),
-                         0)
+        self.assertNotEqual(sinks.playback_node_name(studio, self.dig),
+                            sinks.playback_node_name(studio, DEVICES["ufx3"]))
+        self.assertFalse(any(line.startswith("sink-device") for line in
+                             sinks.file_text([], self.dig, desktop_endpoints=[]).splitlines()))
+
+    def test_disabling_device_suspends_both_directions_but_keeps_assignments(self):
+        endpoint = sinks.new_endpoint(
+            "Studio", "stereo", [0], inputs=[{"ch": 0, "stereo": False}])
+        disabled = {**endpoint, "enabled": False}
+        checked = sinks.checked_endpoints([disabled], self.dig)
+        self.assertEqual(checked[0]["inputs"], endpoint["inputs"])
+        self.assertEqual(sinks.active_playback_pairs(checked), [])
+        self.assertEqual(sinks.active_capture_ports(checked), [])
+        self.assertEqual(len(sinks.file_text([], self.dig, desktop_endpoints=checked).splitlines()), 1)
+        enabled = [{**checked[0], "enabled": True}]
+        text = sinks.file_text([], self.dig, desktop_endpoints=enabled)
+        self.assertIn("sink-device ", text)
+        self.assertIn("source-device ", text)
+        self.assertEqual(sinks.active_capture_ports(enabled), endpoint["inputs"])
 
     def test_legacy_playback_migration_preserves_pair_count_with_named_layouts(self):
         self.assertEqual(sinks.migrate_playback([0], self.dig)[0]["layout"], "stereo")
@@ -274,8 +292,7 @@ class StateTest(unittest.TestCase):
         self.assertEqual(sinks.active_playback_pairs(endpoints), sinks.playback_pairs(dev)[:1])
         self.assertEqual(endpoints[0]["layout"], "stereo")
         mono, _stereo = sinks.capture_choices(dev)
-        self.assertEqual(config.load_state(dev)[0]["desktop_capture"],
-                         [{"ch": mono[0][0], "stereo": False}])
+        self.assertEqual(endpoints[0]["inputs"], [{"ch": mono[0][0], "stereo": False}])
         self.assertEqual(self.load_with(...), sinks.default_list(dev))
         self.assertEqual(self.load_with("sink"), sinks.default_list(dev))
         self.assertEqual(self.load_with([sink(2), "x", {"kind": 1}]), [sink(2)])
@@ -301,13 +318,16 @@ class StateTest(unittest.TestCase):
         dev = DEVICES["ufxfw"]
         st, _ = config.load_state(dev)
         ports = [{"ch": 2, "stereo": True}, {"ch": 0, "stereo": False}]
+        st["desktop_endpoints"][0].pop("inputs")
         st["desktop_capture"] = ports
         st["desktop_capture_levels"] = {
             "0": -6.0, "5": None, "01": -3.0, "999": 0.0, "2": float("nan")
         }
         config.save_state(st, dev)
         loaded, _ = config.load_state(dev)
-        self.assertEqual(loaded["desktop_capture"], list(reversed(ports)))
+        self.assertEqual(sinks.active_capture_ports(loaded["desktop_endpoints"]),
+                         list(reversed(ports)))
+        self.assertNotIn("desktop_capture", loaded)
         self.assertEqual(loaded["desktop_capture_levels"], {"0": -6.0, "5": None})
         config.save_capture_levels(loaded, dev)
         levels = (config.device_dir(dev) / "capture-levels.conf").read_text()
@@ -315,8 +335,9 @@ class StateTest(unittest.TestCase):
         self.assertIn("ofm_ufxfw_in_3_4 5 0", levels)
         self.assertTrue(config.save_sinks(loaded, dev))
         text = config.sinks_file(dev).read_text()
-        self.assertIn("source ofm_ufxfw_in_1 0 -1", text)
-        self.assertIn("source ofm_ufxfw_in_3_4 2 3", text)
+        self.assertIn("source-device ", text)
+        self.assertIn("ofm_ufxfw_in_1 0 -1", text)
+        self.assertIn("ofm_ufxfw_in_3_4 2 3", text)
         self.assertFalse(config.save_sinks(loaded, dev))
 
     def test_the_file_is_written_only_when_it_changes(self):
@@ -326,8 +347,7 @@ class StateTest(unittest.TestCase):
         path = config.sinks_file(dev)
         self.assertEqual(path, config.CONFIG_DIR / "ff802" / "sinks.conf")
         self.assertEqual(path.read_text(), sinks.file_text(
-            sinks.default_list(dev), dev, capture_ports=st["desktop_capture"],
-            desktop_endpoints=st["desktop_endpoints"]))
+            sinks.default_list(dev), dev, desktop_endpoints=st["desktop_endpoints"]))
         self.assertFalse(config.save_sinks(st, dev))
         st["desktop_endpoints"] = [sinks.new_endpoint("Second room", "stereo", [8])]
         st["sinks"].append(sink(8))

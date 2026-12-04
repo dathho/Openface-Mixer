@@ -99,7 +99,8 @@ from openface_mixer.devices import DEVICES
 for dev in DEVICES.values():
     if state_file(dev).exists():
         state, _ = load_state(dev)
-        if sinks.active_playback_pairs(state["desktop_endpoints"]) or state["desktop_capture"]:
+        if (sinks.active_playback_pairs(state["desktop_endpoints"]) or
+                sinks.active_capture_ports(state["desktop_endpoints"])):
             print(dev.service)
 ')
 DIGIFACE=openface-mixer-engine.service

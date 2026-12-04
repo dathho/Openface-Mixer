@@ -106,7 +106,8 @@ class RayDATClockTest(WindowCase):
         self.assertIn("Internal rate", p.pw_rate.toolTip())
 
 
-class DesktopAudioTest(WindowCase):
+@unittest.skip("Desktop Audio inputs are now configured per named duplex device")
+class LegacyDesktopAudioTest(WindowCase):
     def test_output_device_names_and_capture_selection_labels(self):
         from openface_mixer import sinks
         p = self.w.settings
@@ -390,6 +391,301 @@ class DesktopAudioTest(WindowCase):
         self.assertEqual(len(manager.endpoints), 1)
         manager.items.item(0).setCheckState(Qt.Checked)
         self.assertTrue(manager.endpoints[0]["enabled"])
+
+
+class DesktopDeviceAudioTest(WindowCase):
+    def test_device_editor_limits_capture_channels_without_dropping_selections(self):
+        from openface_mixer.settings_panel import DesktopEndpointEditor
+        endpoint = self.w.st["desktop_endpoints"][0]
+        editor = DesktopEndpointEditor(self.w.dev, [endpoint], endpoint)
+        editor._inputs_none()
+        choices = [choice for choice in editor.input_actions if choice[1]]
+        self.assertGreaterEqual(len(choices), 16)
+        for choice in choices[:16]:
+            editor.input_actions[choice].setChecked(True)
+        self.assertEqual(len(editor.endpoint()["inputs"]), 16)
+        editor.input_actions[next(choice for choice in editor.input_actions if not choice[1])].setChecked(True)
+        with mock.patch("openface_mixer.settings_panel.QMessageBox.warning") as warning:
+            self.assertIsNone(editor.endpoint())
+        warning.assert_called_once()
+        self.assertEqual(len(editor.selected_inputs), 17)
+
+    def test_device_editor_configures_both_directions(self):
+        from openface_mixer.settings_panel import DesktopEndpointEditor
+        endpoint = self.w.st["desktop_endpoints"][0]
+        endpoint["inputs"] = [{"ch": 0, "stereo": False}]
+        editor = DesktopEndpointEditor(self.w.dev, [endpoint], endpoint)
+        editor.name.setText("Studio A")
+        editor.input_actions[(2, False)].setChecked(True)
+        result = editor.endpoint()
+        self.assertEqual(result["name"], "Studio A")
+        self.assertEqual(result["pairs"], endpoint["pairs"])
+        self.assertEqual(result["inputs"], [{"ch": 0, "stereo": False},
+                                            {"ch": 2, "stereo": False}])
+        self.assertEqual(len(result["inputs"]), 2)
+
+    def test_device_list_shows_each_enabled_duplex_device(self):
+        from openface_mixer import sinks
+        from openface_mixer.settings_panel import DesktopEndpointsDialog
+        first = self.w.st["desktop_endpoints"][0]
+        first["name"] = "Studio A"
+        first["inputs"] = [{"ch": 0, "stereo": False}]
+        second = sinks.new_endpoint(
+            "Studio B", "stereo", [2], inputs=[{"ch": 2, "stereo": False}])
+        manager = DesktopEndpointsDialog(self.w.dev, [first, second])
+        self.assertEqual(manager.items.count(), 2)
+        self.assertIn("Out:", manager.items.item(0).text())
+        self.assertIn("In:", manager.items.item(0).text())
+        self.assertIn("Studio B", manager.items.item(1).text())
+        self.w.settings._refresh_desktop_audio_button()
+        self.assertIn("Studio A", self.w.settings.desktop_audio_devices.item(0).text())
+
+    def test_capture_gains_and_routes_are_owned_by_their_device(self):
+        from openface_mixer import config, sinks
+        first = self.w.st["desktop_endpoints"][0]
+        first["inputs"] = [{"ch": 0, "stereo": False}]
+        second = sinks.new_endpoint(
+            "Studio B", "stereo", [2], inputs=[{"ch": 2, "stereo": False}])
+        self.w.st["desktop_endpoints"] = sinks.checked_endpoints(
+            [first, second], self.w.dev)
+        self.w.desktop_audio_changed()
+        self.assertEqual([strip.name for strip in self.w.control_capture_strips],
+                         [f"Openface Mixer Playback · {self.w.label('in', 0, False)}",
+                          f"Studio B · {self.w.label('in', 2, False)}"])
+        first_strip, second_strip = self.w.control_capture_strips
+        first_strip.fader.move_to(-6)
+        second_strip.fader.move_to(-12)
+        self.assertNotEqual(first_strip.capture_slot, second_strip.capture_slot)
+        text = config.sinks_file(self.w.dev).read_text()
+        devices = [line for line in text.splitlines() if line.startswith("source-device ")]
+        self.assertEqual(len(devices), 2)
+        self.assertIn(sinks.playback_node_name(first, self.w.dev), devices[0])
+        self.assertIn(sinks.playback_node_name(second, self.w.dev), devices[1])
+
+    def test_settings_offer_one_devices_row(self):
+        p = self.w.settings
+        grid = p.desktop_audio_btn.parentWidget().layout()
+        self.assertEqual(grid.itemAtPosition(0, 0).widget().text(), "Devices")
+        self.assertIs(grid.itemAtPosition(0, 1).widget(), p.desktop_audio_btn)
+        self.assertIs(grid.itemAtPosition(1, 0).widget(), p.desktop_audio_devices)
+
+    def test_device_list_opens_editor_or_manager(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QDialog
+        from openface_mixer import sinks
+        p = self.w.settings
+        original = self.w.st["desktop_endpoints"]
+        self.addCleanup(p._refresh_desktop_audio_button)
+        self.addCleanup(self.w.st.__setitem__, "desktop_endpoints", original)
+        active = sinks.new_endpoint("Active", "stereo", [0])
+        inactive = sinks.new_endpoint("Inactive", "stereo", [2], enabled=False)
+        self.w.st["desktop_endpoints"] = [active, inactive]
+        p._refresh_desktop_audio_button()
+        p.desktop_audio_box.set_collapsed(False)
+        self.w.sidebar.show()
+        self.settle()
+        self.assertTrue(p.desktop_audio_key.isHidden())
+        self.assertTrue(p.desktop_audio_btn.isHidden())
+        changed = dict(active, name="Renamed")
+        with mock.patch("openface_mixer.settings_panel.DesktopEndpointEditor") as editor:
+            editor.return_value.exec.return_value = QDialog.Accepted
+            editor.return_value.result_endpoint = changed
+            devices = p.desktop_audio_devices
+            point = devices.visualItemRect(devices.item(0)).center()
+            QTest.mouseClick(devices.viewport(), Qt.LeftButton, pos=point)
+            QTest.mouseDClick(devices.viewport(), Qt.LeftButton, pos=point)
+            self.assertEqual(editor.call_args.args[2], active)
+        self.assertEqual(self.w.st["desktop_endpoints"][0]["name"], "Renamed")
+        self.assertEqual(self.w.st["desktop_endpoints"][1], inactive)
+        with mock.patch("openface_mixer.settings_panel.DesktopEndpointsDialog") as manager:
+            manager.return_value.exec.return_value = QDialog.Rejected
+            self.settle()
+            point = devices.visualItemRect(devices.item(1)).center()
+            QTest.mouseClick(devices.viewport(), Qt.LeftButton, pos=point)
+            QTest.mouseDClick(devices.viewport(), Qt.LeftButton, pos=point)
+            manager.assert_called_once()
+            menus = []
+            from PySide6.QtWidgets import QMenu
+
+            class Menu(QMenu):
+                def exec(self, *_args):
+                    menus.append(self)
+
+            with mock.patch("openface_mixer.settings_panel.QMenu", Menu):
+                devices.customContextMenuRequested.emit(
+                    devices.visualItemRect(devices.item(0)).center())
+            menus[0].actions()[-1].trigger()
+            self.assertEqual(manager.call_count, 2)
+
+    def test_device_context_menu_enables_and_disables(self):
+        from PySide6.QtWidgets import QMenu
+        from openface_mixer import sinks
+        p = self.w.settings
+        original = self.w.st["desktop_endpoints"]
+        self.addCleanup(p._refresh_desktop_audio_button)
+        self.addCleanup(self.w.st.__setitem__, "desktop_endpoints", original)
+        endpoint = sinks.new_endpoint(
+            "Studio", "stereo", [0], inputs=[{"ch": 0, "stereo": False}])
+        self.w.st["desktop_endpoints"] = [endpoint]
+        p._refresh_desktop_audio_button()
+        p.desktop_audio_box.set_collapsed(False)
+        self.w.sidebar.show()
+        self.settle()
+        menus = []
+
+        class Menu(QMenu):
+            def exec(self, *_args):
+                menus.append(self)
+
+        def toggle(label):
+            devices = p.desktop_audio_devices
+            with mock.patch("openface_mixer.settings_panel.QMenu", Menu):
+                devices.customContextMenuRequested.emit(
+                    devices.visualItemRect(devices.item(0)).center())
+            action = menus[-1].actions()[0]
+            self.assertEqual(action.text(), label)
+            action.trigger()
+
+        toggle("Disable")
+        self.assertFalse(self.w.st["desktop_endpoints"][0]["enabled"])
+        self.assertEqual(self.w.st["desktop_endpoints"][0]["inputs"], endpoint["inputs"])
+        self.assertTrue(p.desktop_audio_btn.isHidden())
+        toggle("Enable")
+        self.assertTrue(self.w.st["desktop_endpoints"][0]["enabled"])
+        self.assertTrue(p.desktop_audio_btn.isHidden())
+
+    def test_enabling_conflicting_device_shows_warning(self):
+        from openface_mixer import sinks
+        p = self.w.settings
+        original = self.w.st["desktop_endpoints"]
+        self.addCleanup(p._refresh_desktop_audio_button)
+        self.addCleanup(self.w.st.__setitem__, "desktop_endpoints", original)
+        active = sinks.new_endpoint("Active", "stereo", [0])
+        inactive = sinks.new_endpoint("Inactive", "stereo", [0], enabled=False)
+        self.w.st["desktop_endpoints"] = [active, inactive]
+        p._refresh_desktop_audio_button()
+        with mock.patch("openface_mixer.settings_panel.QMessageBox.warning") as warning:
+            p._desktop_audio_toggle(inactive["id"])
+        warning.assert_called_once()
+        self.assertFalse(self.w.st["desktop_endpoints"][1]["enabled"])
+
+    def test_active_device_replaces_controls_without_empty_row(self):
+        from openface_mixer import sinks
+        p = self.w.settings
+        original = self.w.st["desktop_endpoints"]
+        self.addCleanup(p._refresh_desktop_audio_button)
+        self.addCleanup(self.w.st.__setitem__, "desktop_endpoints", original)
+        p.desktop_audio_box.set_collapsed(False)
+        self.w.sidebar.show()
+        self.w.st["desktop_endpoints"] = []
+        p._refresh_desktop_audio_button()
+        self.settle()
+        empty_height = p.desktop_audio_box.height()
+        self.w.st["desktop_endpoints"] = [sinks.new_endpoint("Active", "stereo", [0])]
+        p._refresh_desktop_audio_button()
+        self.settle()
+        self.assertLess(p.desktop_audio_box.height(), empty_height)
+        self.assertTrue(p.desktop_audio_key.isHidden())
+        self.assertTrue(p.desktop_audio_btn.isHidden())
+
+    def test_controls_follow_active_devices_while_section_is_collapsed(self):
+        from openface_mixer import sinks
+        p = self.w.settings
+        original = self.w.st["desktop_endpoints"]
+        self.addCleanup(p._refresh_desktop_audio_button)
+        self.addCleanup(self.w.st.__setitem__, "desktop_endpoints", original)
+        inactive = sinks.new_endpoint("Inactive", "stereo", [0], enabled=False)
+        p.desktop_audio_box.set_collapsed(False)
+        self.w.st["desktop_endpoints"] = [inactive]
+        p._refresh_desktop_audio_button()
+        self.assertTrue(p.desktop_audio_btn.isHidden())
+        p.desktop_audio_box.set_collapsed(True)
+        self.w.st["desktop_endpoints"] = [dict(inactive, enabled=True)]
+        p._refresh_desktop_audio_button()
+        p.desktop_audio_box.set_collapsed(False)
+        self.assertTrue(p.desktop_audio_key.isHidden())
+        self.assertTrue(p.desktop_audio_btn.isHidden())
+        p.desktop_audio_box.set_collapsed(True)
+        self.w.st["desktop_endpoints"] = [inactive]
+        p._refresh_desktop_audio_button()
+        p.desktop_audio_box.set_collapsed(False)
+        self.assertTrue(p.desktop_audio_key.isHidden())
+        self.assertTrue(p.desktop_audio_btn.isHidden())
+
+    def test_settings_device_list_grows_and_shows_inactive_names(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor
+        from openface_mixer import sinks, theme
+        p = self.w.settings
+        original = self.w.st["desktop_endpoints"]
+        self.addCleanup(p._refresh_desktop_audio_button)
+        self.addCleanup(self.w.st.__setitem__, "desktop_endpoints", original)
+        active = sinks.new_endpoint("A very long device name " * 3, "stereo", [0])
+        inactive = sinks.new_endpoint(
+            "Inactive", "stereo", [2], enabled=False, inputs=[{"ch": 0, "stereo": False}])
+        self.w.st["desktop_endpoints"] = [active, inactive]
+        p._refresh_desktop_audio_button()
+        devices = p.desktop_audio_devices
+        grid = p.desktop_audio_box.layout()
+        self.assertLessEqual(grid.verticalSpacing(), theme.px(2))
+        self.assertLessEqual(grid.contentsMargins().bottom(), theme.px(8))
+        two_rows = devices.height()
+        self.assertEqual(devices.count(), 2)
+        self.assertEqual(devices.item(0).text(), active["name"])
+        self.assertIn(active["name"], devices.item(0).toolTip())
+        self.assertIn("Disabled", devices.item(1).toolTip())
+        self.assertEqual(devices.item(1).foreground().color(), QColor(theme.MUTED))
+        self.assertLess(devices.font().pixelSize(), theme.px(11))
+        self.assertEqual(devices.textElideMode(), Qt.ElideRight)
+        self.assertEqual(devices.horizontalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
+        self.assertEqual(devices.verticalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
+        self.w.st["desktop_endpoints"] = [inactive] * 8
+        p._refresh_desktop_audio_button()
+        p.desktop_audio_box.set_collapsed(False)
+        self.w.sidebar.show()
+        self.settle()
+        self.assertEqual(devices.count(), 8)
+        self.assertGreater(devices.height(), two_rows)
+        self.assertGreaterEqual(devices.height() - 2 * devices.frameWidth(),
+                                sum(devices.sizeHintForRow(i) for i in range(8)))
+        self.assertLessEqual(devices.visualItemRect(devices.item(7)).bottom(),
+                             devices.viewport().rect().bottom())
+        self.assertEqual(devices.verticalScrollBar().maximum(), 0)
+        self.w.st["desktop_endpoints"] = []
+        p._refresh_desktop_audio_button()
+        self.assertEqual(devices.count(), 0)
+        self.assertEqual(devices.height(), 0)
+        self.assertEqual(p.desktop_audio_btn.text(), "None")
+        self.assertTrue(p.desktop_audio_btn.isEnabled())
+        self.w.st["desktop_endpoints"] = [inactive]
+        p._refresh_desktop_audio_button()
+        self.assertTrue(p.desktop_audio_btn.isHidden())
+
+    def test_disabling_device_removes_capture_strip_and_restores_it(self):
+        from openface_mixer import config, sinks
+        from openface_mixer.settings_panel import DesktopEndpointsDialog, desktop_audio_status
+        endpoint = sinks.new_endpoint(
+            "Studio", "stereo", [0], inputs=[{"ch": 0, "stereo": False}])
+        original = self.w.st["desktop_endpoints"]
+        self.addCleanup(self.w.desktop_audio_changed)
+        self.addCleanup(self.w.st.__setitem__, "desktop_endpoints", original)
+        self.w.st["desktop_endpoints"] = [endpoint]
+        self.w.desktop_audio_changed()
+        self.assertEqual(len(self.w.control_capture_strips), 1)
+        manager = DesktopEndpointsDialog(self.w.dev, [endpoint])
+        manager._disable_all()
+        endpoint = manager.endpoints[0]
+        self.w.st["desktop_endpoints"] = [endpoint]
+        self.w.desktop_audio_changed()
+        self.assertEqual(len(self.w.control_capture_strips), 0)
+        self.assertNotIn("source-device ", config.sinks_file(self.w.dev).read_text())
+        self.assertIn("None selected", desktop_audio_status(self.w.dev, self.w.st, None)[0])
+        self.assertEqual(endpoint["inputs"], [{"ch": 0, "stereo": False}])
+        endpoint["enabled"] = True
+        self.w.desktop_audio_changed()
+        self.assertEqual(len(self.w.control_capture_strips), 1)
+        self.assertIn("source-device ", config.sinks_file(self.w.dev).read_text())
 
 
 if __name__ == "__main__":

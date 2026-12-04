@@ -866,18 +866,22 @@ class MainWindow(QMainWindow):
 
     def refresh_control_mixer(self):
         cr = control_room.control_room(self.st)
-        playback = [(sinks.playback_node_name(endpoint), endpoint["name"],
+        playback = [(sinks.playback_node_name(endpoint, self.dev), endpoint["name"],
                      endpoint["layout"],
                      tuple(ch for pair in endpoint["pairs"] for ch in (pair, pair + 1)))
                     for endpoint in self.st.get("desktop_endpoints", []) if endpoint["enabled"]]
         capture_present = set(self.dev.pcm_channels("in", self.mode)) & set(self.channels("in"))
         capture = []
-        for port in self.st["desktop_capture"]:
-            chans = sinks.channels(port)
-            if set(chans) <= capture_present:
-                ch, stereo = port["ch"], port["stereo"]
-                identity = sinks.capture_identity(port)
-                capture.append((identity, ch, stereo, self.label("in", ch, stereo)))
+        for endpoint in self.st["desktop_endpoints"]:
+            if not endpoint["enabled"]:
+                continue
+            for port in endpoint.get("inputs", []):
+                chans = sinks.channels(port)
+                if set(chans) <= capture_present:
+                    ch, stereo = port["ch"], port["stereo"]
+                    identity = sinks.capture_identity(port)
+                    name = f"{endpoint['name']} · {self.label('in', ch, stereo)}"
+                    capture.append((identity, ch, stereo, name))
         assignments = (cr["main"], cr["main_b"], tuple(cr["phones"]),
                        tuple(self.out_pairs(all_pairs=True)),
                        tuple(sinks.active_playback_pairs(
@@ -1069,7 +1073,7 @@ class MainWindow(QMainWindow):
         self._capture_fader(strip, db)
 
     def sync_capture_gains(self):
-        for port in self.st["desktop_capture"]:
+        for port in sinks.active_capture_ports(self.st["desktop_endpoints"]):
             slot = sinks.capture_identity(port)
             db = self.st["desktop_capture_levels"].get(str(slot), 0.0)
             self.engine.write_capture_gain(slot, db2lin(db))
@@ -1103,8 +1107,10 @@ class MainWindow(QMainWindow):
         popup.show()
 
     def select_capture_source(self, slot, ch):
-        for port in self.st["desktop_capture"]:
-            if sinks.capture_identity(port) == slot:
+        for endpoint in self.st["desktop_endpoints"]:
+            for port in endpoint.get("inputs", []):
+                if sinks.capture_identity(port) != slot:
+                    continue
                 choices = sinks.capture_choices(self.dev)[int(port["stereo"])]
                 present = set(self.dev.pcm_channels("in", self.mode)) & set(self.channels("in"))
                 if ((ch, port["stereo"]) not in choices or
@@ -1114,8 +1120,8 @@ class MainWindow(QMainWindow):
                     return
                 port["id"] = slot
                 port["ch"] = ch
-                self.st["desktop_capture"] = sinks.checked_capture_ports(
-                    self.st["desktop_capture"], self.dev)
+                self.st["desktop_endpoints"] = sinks.checked_endpoints(
+                    self.st["desktop_endpoints"], self.dev)
                 self.desktop_audio_changed()
                 return
         raise ValueError(f"Desktop Audio input {slot} is not selected")
@@ -2482,7 +2488,6 @@ class MainWindow(QMainWindow):
             st["remote"] = self.st["remote"]    # so is the OSC remote (never in a workspace)
         st["sinks"] = self.st["sinks"]      # and the desktop sinks and sources
         st["desktop_endpoints"] = self.st["desktop_endpoints"]
-        st["desktop_capture"] = self.st["desktop_capture"]
         st["desktop_capture_levels"] = self.st["desktop_capture_levels"]
         try:
             export_mix(previous_mix_file(self.dev), "Previous mix", extract_mix(self.st))
@@ -2660,7 +2665,7 @@ class MainWindow(QMainWindow):
         if save_sinks(self.st, self.dev):
             self.engine.reload_sinks()
         selected = bool(sinks.active_playback_pairs(self.st["desktop_endpoints"]) or
-                        self.st["desktop_capture"])
+                        sinks.active_capture_ports(self.st["desktop_endpoints"]))
         if selected != self._login_start:
             error = self.engine.set_login_start(selected)
             self._login_start = selected
@@ -2986,7 +2991,7 @@ def run(app, dev, background, show):
         code = app.exec()
         if w.switch_to != w.dev.key:
             if (sinks.active_playback_pairs(w.st["desktop_endpoints"]) or
-                    w.st["desktop_capture"]):
+                    sinks.active_capture_ports(w.st["desktop_endpoints"])):
                 if w._start_timer.isActive():
                     w._start_timer.stop()
                     w.start_engine()

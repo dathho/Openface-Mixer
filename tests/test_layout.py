@@ -380,10 +380,10 @@ class LightsTest(WindowCase):
     def test_desktop_audio_hardware_link_status_and_tooltip(self):
         from openface_mixer import theme
         st = self.w.st
-        st["desktop_capture"] = [{"ch": 4, "stereo": False}, {"ch": 4, "stereo": True}]
         st["desktop_endpoints"] = [{
             "id": "studio", "name": "Studio A", "layout": "quad",
             "pairs": [4, 6], "enabled": True,
+            "inputs": [{"ch": 4, "stereo": False}, {"ch": 4, "stereo": True}],
         }]
         status = {"pipewire": True, "desktop_play_links": (1, 0),
                   "desktop_capture_links": (1 << 8, 0, 0, 0, 0, 0)}
@@ -392,23 +392,22 @@ class LightsTest(WindowCase):
         self.assertEqual(dot(label.text()), theme.RED.name())
         self.assertIn("2 of 4 linked", label.text())
         tip = label.toolTip()
-        self.assertIn("Input: A1 1 — Linked", tip)
-        self.assertIn("Input: A1 1/2 — Not linked", tip)
-        self.assertIn("Output: A1 1/2 — Linked", tip)
-        self.assertIn("Output: A1 3/4 — Not linked", tip)
+        self.assertIn("Input: Studio A: A1 1 — Linked", tip)
+        self.assertIn("Input: Studio A: A1 1/2 — Not linked", tip)
+        self.assertIn("Output: Studio A: A1 1/2 — Linked", tip)
+        self.assertIn("Output: Studio A: A1 3/4 — Not linked", tip)
         status["desktop_play_links"] = (3, 0)
         status["desktop_capture_links"] = (3 << 8, 0, 0, 0, 0, 0)
         self.assertEqual(dot(self.poll(**status).desktop_audio_label.text()), theme.CYAN.name())
-        st["desktop_capture"] = [{"ch": 4, "stereo": False, "id": 0},
-                                 {"ch": 4, "stereo": False}]
+        st["desktop_endpoints"][0]["inputs"] = [
+            {"ch": 4, "stereo": False, "id": 0}, {"ch": 4, "stereo": False}]
         status["desktop_capture_links"] = (1, 0, 0, 0, 0, 0)
         tip = self.poll(**status).desktop_audio_label.toolTip()
-        self.assertIn("Input: A1 1 (device AES L) — Linked", tip)
-        self.assertIn("Input: A1 1 — Not linked", tip)
+        self.assertIn("Input: Studio A: A1 1 (device AES L) — Linked", tip)
+        self.assertIn("Input: Studio A: A1 1 — Not linked", tip)
         self.assertEqual(dot(self.poll(**{**status, "pipewire": False})
                              .desktop_audio_label.text()), theme.RED.name())
         self.assertIn("Unknown", self.poll().desktop_audio_label.toolTip())
-        st["desktop_capture"] = []
         st["desktop_endpoints"] = []
         self.assertEqual(dot(self.poll(**status).desktop_audio_label.text()), theme.MUTED)
 

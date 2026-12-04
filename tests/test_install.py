@@ -229,7 +229,8 @@ class InstallTest(unittest.TestCase):
                 if key == "digiface":
                     state["desktop_endpoints"] = sinks.default_endpoints(dev)
                 else:
-                    state["desktop_capture"] = [{"ch": 0, "stereo": False}]
+                    state["desktop_endpoints"][0]["inputs"] = [
+                        {"ch": 0, "stereo": False}]
                 config.save_state(state, dev)
                 config.save_sinks(state, dev)
         _, calls = self.run_script("install.sh")

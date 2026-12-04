@@ -204,7 +204,8 @@ class WorkspaceWindowTest(test_mix_window.MixWindowTest):
         w.presets.store(0, "Live", m.extract_mix(w.st))
         w.set_arc_keys(["dim"] + arc.DEFAULT_KEYS[1:])
         self.app_module.remote_settings(w.st)["port"] = 7100
-        w.st["desktop_endpoints"] = [sinks.new_endpoint("Studio A", "quad", [0, 2])]
+        w.st["desktop_endpoints"] = [sinks.new_endpoint(
+            "Studio A", "quad", [0, 2], inputs=[{"ch": 0, "stereo": False}])]
         path = self.dir / "w.json"
         self.save_name.return_value = (str(path), "")
         w.settings.save_ws_btn.click()
@@ -218,8 +219,9 @@ class WorkspaceWindowTest(test_mix_window.MixWindowTest):
         w.presets.clear(0)
         w.set_arc_keys(arc.DEFAULT_KEYS)
         self.app_module.remote_settings(w.st)["port"] = 7200
-        w.st["desktop_capture"] = [{"ch": 0, "stereo": False}]
-        w.st["desktop_capture_levels"] = {"0": -12.0}
+        w.st["desktop_endpoints"][0]["inputs"] = [{"ch": 2, "stereo": False}]
+        w.st["desktop_capture_levels"] = {"4": -12.0}
+        local_desktop = copy.deepcopy(w.st["desktop_endpoints"])
         before = m.extract_mix(w.st)
         self.open_name.return_value = (str(path), "")
         with mock.patch.object(self.app_module.QApplication, "quit") as quit_app:
@@ -235,9 +237,8 @@ class WorkspaceWindowTest(test_mix_window.MixWindowTest):
         self.assertIsNone(problem)
         self.assertEqual(st["names"]["in:0"], "Vox")
         self.assertEqual(st["remote"]["port"], 7200)                 # this computer's, as it was
-        self.assertEqual(st["desktop_endpoints"], kept["desktop_endpoints"])
-        self.assertEqual(st["desktop_capture"], [{"ch": 0, "stereo": False}])
-        self.assertEqual(st["desktop_capture_levels"], {"0": -12.0})
+        self.assertEqual(st["desktop_endpoints"], local_desktop)
+        self.assertEqual(st["desktop_capture_levels"], {"4": -12.0})
         self.assertEqual(m.extract_mix(st), m.extract_mix(kept))
         self.assertEqual(presets.PresetBank(config.device_dir(self.dev) / "presets.json")
                          .name(0), "Live")
@@ -245,9 +246,10 @@ class WorkspaceWindowTest(test_mix_window.MixWindowTest):
         # and the window opened again shows it
         again = self.window()
         self.assertEqual(again.st["names"]["in:0"], "Vox")
-        self.assertEqual(again.st["desktop_endpoints"], kept["desktop_endpoints"])
-        self.assertEqual(again.st["desktop_capture"], [{"ch": 0, "stereo": False}])
-        self.assertEqual(again.st["desktop_capture_levels"], {"0": -12.0})
+        self.assertEqual(again.st["desktop_endpoints"], local_desktop)
+        self.assertEqual(again.st["desktop_endpoints"][0]["inputs"],
+                         [{"ch": 2, "stereo": False}])
+        self.assertEqual(again.st["desktop_capture_levels"], {"4": -12.0})
         self.assertEqual(again.arc_keys[0], "dim")
 
     def test_this_computers_hdspe_card_is_kept(self):

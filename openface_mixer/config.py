@@ -118,8 +118,9 @@ def load_state(dev=DEFAULT):
             if first_install:
                 st["desktop_endpoints"] = sinks.default_endpoints(dev)
                 mono, _stereo = sinks.capture_choices(dev)
-                st["desktop_capture"] = ([{"ch": mono[0][0], "stereo": False}]
-                                         if mono else [])
+                if mono:
+                    st["desktop_endpoints"][0]["inputs"] = [
+                        {"ch": mono[0][0], "stereo": False}]
     return ready_state(st, dev), problem
 
 
@@ -131,9 +132,22 @@ def ready_state(st, dev=DEFAULT):
     st["sinks"] = sinks.checked(st.get("sinks"), dev)
     if not isinstance(st.get("desktop_endpoints"), list):
         st["desktop_endpoints"] = sinks.migrate_playback(st.get("desktop_playback"), dev)
+    legacy_capture = sinks.checked_capture_ports(st.get("desktop_capture"), dev)
+    if legacy_capture and not any(isinstance(endpoint, dict) and "inputs" in endpoint
+                                  for endpoint in st["desktop_endpoints"]):
+        if not st["desktop_endpoints"]:
+            endpoint = sinks.new_endpoint(
+                "Openface Mixer", "stereo", [sinks.default_pair(dev)], enabled=False)
+            endpoint["inputs"] = legacy_capture
+            st["desktop_endpoints"] = [endpoint]
+        else:
+            st["desktop_endpoints"][0] = {
+                **st["desktop_endpoints"][0],
+                "inputs": st["desktop_endpoints"][0].get("inputs", []) + legacy_capture,
+            }
     st["desktop_endpoints"] = sinks.checked_endpoints(st["desktop_endpoints"], dev)
     st.pop("desktop_playback", None)
-    st["desktop_capture"] = sinks.checked_capture_ports(st.get("desktop_capture"), dev)
+    st.pop("desktop_capture", None)
     st["desktop_capture_levels"] = sinks.checked_capture_levels(st.get("desktop_capture_levels"))
     if dev.key not in UFX_INPUT_DEVICES:
         st["strip_submix"] = {}
@@ -179,8 +193,7 @@ def save_state(st, dev=DEFAULT):
 def save_sinks(st, dev=DEFAULT):
     """Write sinks.conf for the engine if the list changed. Returns True if it was written
     (the engine is then told to read it, Engine.reload_sinks)."""
-    text = sinks.file_text(st["sinks"], dev, capture_ports=st.get("desktop_capture"),
-                           desktop_endpoints=st.get("desktop_endpoints"))
+    text = sinks.file_text(st["sinks"], dev, desktop_endpoints=st.get("desktop_endpoints"))
     path = sinks_file(dev)
     try:
         if path.read_text() == text:
@@ -192,7 +205,8 @@ def save_sinks(st, dev=DEFAULT):
 
 
 def save_capture_levels(st, dev=DEFAULT):
-    text = sinks.capture_levels_text(dev, st["desktop_capture"], st["desktop_capture_levels"])
+    text = sinks.capture_levels_text(
+        dev, st["desktop_endpoints"], st["desktop_capture_levels"])
     path = device_dir(dev) / "capture-levels.conf"
     try:
         if path.read_text() == text:

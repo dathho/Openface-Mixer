@@ -75,51 +75,43 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   centre. Linking two channels keeps what each had on its own, and unlinking brings it back.
 - **Hardware controls and effects:** model-specific device controls, effects, and known
   limitations are documented in [docs/HARDWARE.md](docs/HARDWARE.md).
-- **PipeWire desktop audio:** Create multiple separately named playback devices in Settings.
-  Each can be enabled independently or disabled while retaining its saved name and mapping;
-  **Disable all** leaves no virtual playback devices active. Choose Stereo, Quad, 5.1,
-  6.0 Front, 7.1 or Cube, then assign the required hardware stereo pairs in speaker order.
-  On a fresh install, one Stereo device on the first hardware pair is enabled by default.
-  Each endpoint appears separately in desktop sound settings, and its monitor ports link to
-  the assigned RME playback channels. Openface does not claim the default output; apps connect
-  when you select an endpoint in GNOME Sound settings. The named channels support GNOME's
-  speaker test. Endpoint names and layouts are local to the interface and are not part of a
-  workspace.
-  Under **Hardware inputs**, select up to 32 mono channels or stereo pairs to expose each as a
-  separate desktop recording device. These carry the interface's capture channels, not a DSP
-  submix. Each has a **DA M** (mono) or **DA S** (stereo) fader pinned at the right of Hardware
-  Inputs, controlled by the **Cntrl Rm** display toggle. The fader changes that device's recording
-  level on both its desktop device and its duplex-block ports, independently of other selections
-  and of hardware monitoring. Its bottom selector changes its hardware input without disconnecting
-  applications; multiple devices can use the same source with independent gains. The device keeps
-  its original name, which is also the selection shown in Settings. Its meter shows the hardware
-  level before this gain. Input devices
-  disappear at sample rates where their channels are unavailable.
-  The same selections also appear in a separate **Openface Mixer** PipeWire block.
-  Its `ofm:capture/…` outputs and `ofm:playback/…` inputs can be connected to applications.
-  Playback input names include the selected pair, individual PCM channel and speaker position,
-  for example `ofm:playback/B 5 27:FL`. This leaves room for custom 5.1/7.1 output
-  configurations. Capture ports use concise channel labels too, such
-  as `ofm:capture/AN 9:MONO`. In qpwgraph, the engine automatically connects the
-  matching `ofm:hardware_capture/…` and `ofm:hardware_playback/…` ports to the interface.
-  The Desktop Audio sink's monitor ports also connect to the interface. These are PCM
-  hardware channels, not DSP submixes. Ports whose hardware channels are unavailable at the current rate remain visible
-  but unlinked. Application links are manual: adding or removing devices rebuilds the routing block
-  and disconnects them, and PipeWire restarts also remove them. Reloading an unchanged selection
-  preserves existing links. The GNOME devices remain separate.
-  The **Desktop Audio** lamp under **Settings → Status** reports hardware link status; hover over
-  it for each selected input and output. Outputs count as linked when both the desktop device
-  and Routing block connect to the hardware; inputs count when the Routing block connects.
+- **PipeWire desktop audio:** Create named devices in the **Settings → Desktop Audio** list.
+  Double-click an active device to edit it or an inactive device to open the manager. Right-click
+  a device to enable or disable it or to manage devices. With no devices, a "None" button opens the manager.
+  Each device is configured for hardware inputs and outputs together: choose Stereo, Quad, 5.1,
+  6.0 Front, 7.1 or Cube, assign output pairs in speaker order, and select up to 32 mono inputs
+  or stereo pairs across all devices, with at most 32 input channels per device (a stereo pair
+  counts as two). On a fresh install, one Stereo device on the first hardware pair and first mono
+  input is selected. Each named device appears in desktop sound settings as matching playback
+  and recording devices, backed by separate PipeWire sink and source nodes. A disabled device
+  retains its assignments but exposes neither inputs nor outputs. **Disable all** turns off
+  all Desktop Audio devices. Devices and names are local to the interface and
+  are not part of a workspace. Descriptions and ports are prefixed by the Openface Mixer device
+  key (for example, `ufx3:`). Multiple physical units of the same model are not supported yet,
+  so no numeric instance suffix is used.
+  Inputs carry the interface's capture channels, not a DSP submix. Each has a **DA M** (mono) or
+  **DA S** (stereo) fader pinned at the right of Hardware Inputs, controlled by the **Cntrl Rm**
+  display toggle. Recording gain is independent per device and does not change hardware
+  monitoring. The bottom selector changes the assigned hardware input without disconnecting
+  applications; the meter shows its hardware level before this gain. Ports disappear at sample
+  rates where their hardware channels are unavailable.
+  The engine also exposes the selected routes in its device-specific PipeWire node. Playback
+  inputs include the selected output pair, PCM channel and speaker position, for example
+  `ufx3:ofm:playback/B 5 27:FL`; capture outputs use concise labels such as
+  `ufx3:ofm:capture/Studio A Input AN 9:MONO`. The matching `ufx3:ofm:hardware_capture/…`
+  and `ufx3:ofm:hardware_playback/…` ports link to the interface. These are PCM hardware
+  channels, not DSP submixes. Application links are manual; changing a device selection or
+  restarting PipeWire removes them. The **Desktop Audio** lamp under **Settings → Status**
+  reports hardware link status for each selected input and output.
 - **PipeWire's sample rate and buffer** at the end of the Clock box: Auto, or a rate from 44.1
   to 192 kHz and a buffer from 32 to 2048 frames.
 - **Several interfaces:** pick the device in the settings panel. Each has its own mix, presets
   and engine, so a Digiface and a Fireface can run side by side.
 - **Engine lifecycle:** the app starts the engine when it opens. After exit, it keeps running
-  whenever any Desktop Audio playback endpoint is enabled or input devices are selected, keeping
-  them available without active streams. Use **Disable all** for playback and **None** for inputs
-  to disconnect them from the hardware.
-  With either selected, the installed per-device user service starts the engine at login and
-  restores the saved mix and Desktop Audio devices; selecting None for both disables login startup.
+  whenever any Desktop Audio device is enabled, keeping it available without active streams.
+  Use **Disable all** to disconnect Desktop Audio devices from the hardware. When a device is
+  enabled, the installed per-interface user service starts the engine at login and restores the
+  saved mix and Desktop Audio devices; disabling all devices disables login startup.
   Login startup requires the installed systemd user service. A source checkout still runs its own
   engine while the app is open; login uses the installed engine. Application routing links remain
   the responsibility of PipeWire or a graph manager such as qpwgraph. If login startup reports a
@@ -151,10 +143,8 @@ Hardware-specific connection and compatibility notes are in
    *record* all 32 inputs in apps, switch the Digiface to the **Pro Audio** profile: click
    *Record all inputs* in the settings panel (Digiface only), or pick the profile in your sound
    settings.
-3. In **Settings → Desktop Audio**, manage named playback devices, choose a layout and map
-   its speaker pairs to hardware outputs. Disable all playback devices when none are needed.
-   Under **Hardware inputs**, select mono channels or stereo pairs to expose as desktop
-   recording devices.
+3. In **Settings → Desktop Audio**, manage the device list. Configure each device's layout,
+   output pairs and capture inputs together. Disable devices when they are not needed.
 4. Click an output's name tag (bottom row) to select its submix, then raise input and playback
    faders. Alternatively, click cells in the **Matrix** view.
 
@@ -367,7 +357,7 @@ protocols, channel mappings, and meters.
 | `~/.config/openface-mixer/channel-fx-presets.json` | Named EQ and Dynamics presets shared by supported interfaces |
 | `~/.config/openface-mixer/previous-mix.json` | The mix as it was before the last recall, import, reset or workspace load, for *Restore previous mix* (Digiface) |
 | `~/.config/openface-mixer/matrix.bin` | Flattened gain matrix that the engine loads at startup (Digiface) |
-| `~/.config/openface-mixer/sinks.conf` | Enabled named Desktop Audio playback endpoints and recording sources |
+| `~/.config/openface-mixer/sinks.conf` | Named duplex Desktop Audio devices and their hardware input/output mappings |
 | `~/.config/openface-mixer/ff802/` | The same files for the Fireface 802 (its clock, AES and channel settings are saved in its `state.json` and `matrix.bin`) |
 | `~/.config/openface-mixer/ff802usb/` | The same for the Fireface 802 over USB |
 | `~/.config/openface-mixer/ff800/` | The same for the Fireface 800 |

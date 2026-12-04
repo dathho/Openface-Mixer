@@ -104,7 +104,7 @@ class FakeWindow:
         self.dev, self.background = dev, background
         self.shown, self.switch_to, self.reopen_geometry = False, None, None
         self._scale_reopen = False
-        self.st = {"desktop_endpoints": [], "desktop_capture": []}
+        self.st = {"desktop_endpoints": []}
         self._start_timer = mock.Mock()
         self._start_timer.isActive.return_value = False
         self.engine_error = None
@@ -139,10 +139,13 @@ class RunTest(unittest.TestCase):
             windows.append(FakeWindow(dev, bg))
             windows[-1].st["desktop_endpoints"] = ([{
                 "id": "test", "name": "Test", "layout": "stereo", "pairs": [0],
-                "enabled": True,
+                "enabled": True, "inputs": [],
             }] if dev.key in selected else [])
-            windows[-1].st["desktop_capture"] = (
-                [{"ch": 0, "stereo": False}] if dev.key in captured else [])
+            if dev.key in captured:
+                windows[-1].st["desktop_endpoints"].append({
+                    "id": "capture", "name": "Capture", "layout": "stereo", "pairs": [2],
+                    "enabled": False, "inputs": [{"ch": 0, "stereo": False}],
+                })
             windows[-1]._start_timer.isActive.return_value = dev.key in restarting
             return windows[-1]
 
@@ -159,8 +162,9 @@ class RunTest(unittest.TestCase):
                 mock.patch.object(app, "save_device_choice"):
             code = app.run(fake_app, DEVICES["digiface"], background, show)
         for w in windows:
-            assigned = (any(endpoint["enabled"] for endpoint in w.st["desktop_endpoints"]) or
-                        w.st["desktop_capture"])
+            from openface_mixer import sinks
+            assigned = (bool(sinks.active_playback_pairs(w.st["desktop_endpoints"])) or
+                        bool(sinks.active_capture_ports(w.st["desktop_endpoints"])))
             if w.switch_to == w.dev.key or assigned:
                 w.engine.exit_when_idle.assert_not_called()
             else:

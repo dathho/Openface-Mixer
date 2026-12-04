@@ -226,7 +226,7 @@ class InstallTest(unittest.TestCase):
             for key in ("digiface", "ff802"):
                 dev = DEVICES[key]
                 state, _ = config.load_state(dev)
-                state["desktop_endpoints"] = sinks.default_endpoints(dev)
+                state["desktop_endpoints"] = [sinks.new_endpoint("Test", "stereo", [sinks.default_pair(dev)])]
                 if key != "digiface":
                     state["desktop_endpoints"][0]["inputs"] = [
                         {"ch": 0, "stereo": False}]

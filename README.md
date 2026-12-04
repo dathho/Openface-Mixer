@@ -81,8 +81,7 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   Each device is configured for hardware inputs and outputs together: choose Stereo, Quad, 5.1,
   6.0 Front, 7.1 or Cube, assign output pairs in speaker order, and select up to 32 mono inputs
   or stereo pairs across all devices, with at most 32 input channels per device (a stereo pair
-  counts as two). On a fresh install, one Stereo device on the first hardware pair and first mono
-  input is selected. Each named device appears in desktop sound settings as matching playback
+  counts as two). Each interface starts with no device, so nothing appears in your sound settings until you create one (click **None**, then add a device). Each named device appears in desktop sound settings as matching playback
   and recording devices, backed by separate PipeWire sink and source nodes. A disabled device
   retains its assignments but exposes neither inputs nor outputs. **Disable all** turns off
   all Desktop Audio devices. Devices and names are local to the interface and
@@ -143,7 +142,7 @@ Hardware-specific connection and compatibility notes are in
    *record* all 32 inputs in apps, switch the Digiface to the **Pro Audio** profile: click
    *Record all inputs* in the settings panel (Digiface only), or pick the profile in your sound
    settings.
-3. In **Settings → Desktop Audio**, manage the device list. Configure each device's layout,
+3. In **Settings → Desktop Audio**, click **None** to open the device manager and create your first device. Configure each device's layout,
    output pairs and capture inputs together. Disable devices when they are not needed.
 4. Click an output's name tag (bottom row) to select its submix, then raise input and playback
    faders. Alternatively, click cells in the **Matrix** view.

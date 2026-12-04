@@ -53,6 +53,24 @@ if QApplication:
             self.values[name] = (self.values[name][0], muted)
 
 
+def with_default_device(load_state):
+    """load_state, but with one Stereo desktop device on the first pair and first mono input,
+    which most window tests expect to find (the app itself starts with no desktop device)."""
+    def load(dev=None):
+        from openface_mixer import config, sinks
+        dev = dev or config.DEFAULT
+        st, problem = load_state(dev)
+        if not st["desktop_endpoints"]:
+            endpoint = sinks.new_endpoint("Openface Mixer Playback", "stereo",
+                                          [sinks.default_pair(dev)])
+            mono, _stereo = sinks.capture_choices(dev)
+            if mono:
+                endpoint["inputs"] = [{"ch": mono[0][0], "stereo": False}]
+            st["desktop_endpoints"] = [endpoint]
+        return st, problem
+    return load
+
+
 @unittest.skipUnless(QApplication, "needs PySide6")
 class WindowCase(unittest.TestCase):
     """One main window per test class."""
@@ -68,6 +86,8 @@ class WindowCase(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         home = Path(tmp.name)
         for patch in (mock.patch.object(config, "CONFIG_DIR", home / "config"),
+                      mock.patch.object(app, "load_state",
+                                        with_default_device(config.load_state)),
                       mock.patch.object(config, "UI_FILE", home / "config" / "ui.json"),
                       mock.patch.object(arc, "find_port", lambda: None),
                       mock.patch.object(app, "DesktopVolume", FakeDesktopVolume),

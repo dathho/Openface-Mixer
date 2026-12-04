@@ -101,8 +101,6 @@ def load_state(dev=DEFAULT):
     phones = dev.phones_pair(1)
     path = state_file(dev)
     bak = backup_file(path)
-    first_install = not any(CONFIG_DIR.glob("state.json*")) and not any(
-        CONFIG_DIR.glob("*/state.json*"))   # no interface has ever been configured
     problem = None
     st = _read_state(path, phones, True)
     if st is None:
@@ -116,12 +114,6 @@ def load_state(dev=DEFAULT):
         else:
             problem = "reset" if path.exists() else None
             st = _read_state(path, phones, False) or upgrade_state(None, phones)
-            if first_install:
-                st["desktop_endpoints"] = sinks.default_endpoints(dev)
-                mono, _stereo = sinks.capture_choices(dev)
-                if mono:
-                    st["desktop_endpoints"][0]["inputs"] = [
-                        {"ch": mono[0][0], "stereo": False}]
     return ready_state(st, dev), problem
 
 

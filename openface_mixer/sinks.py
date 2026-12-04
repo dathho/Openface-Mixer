@@ -105,13 +105,6 @@ def new_endpoint(name, layout, pairs, enabled=True, inputs=None):
             "pairs": list(pairs), "enabled": enabled, "inputs": list(inputs or [])}
 
 
-def default_endpoints(dev):
-    """The first playback pair, preserving the historical fresh-install default."""
-    endpoint = new_endpoint("Openface Mixer Playback", "stereo", [default_pair(dev)])
-    endpoint["id"] = "default"
-    return [endpoint]
-
-
 def checked_endpoints(endpoints, dev):
     """Valid per-interface duplex desktop devices, in saved order."""
     if not isinstance(endpoints, list):

@@ -840,8 +840,8 @@ class SettingsPanel(QWidget):
         self.desktop_audio_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.desktop_audio_btn.clicked.connect(self._desktop_audio_manage)
         self.desktop_audio_btn.setToolTip(
-            "Create and manage named desktop devices. Each device is configured for hardware "
-            "inputs and outputs together.")
+            "No Desktop Audio devices yet. Click to create one: name it, choose a layout and "
+            "output pairs, and pick capture inputs. It then appears in your sound settings.")
         controls.addWidget(self.desktop_audio_btn, 0, 1)
         self.desktop_audio_devices = QListWidget()
         self.desktop_audio_devices.setSelectionMode(QListWidget.NoSelection)

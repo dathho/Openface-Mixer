@@ -114,7 +114,7 @@ class LegacyDesktopAudioTest(WindowCase):
         self.addCleanup(p._desktop_audio_none)
         self.addCleanup(p._desktop_capture_none)
         if not self.w.st["desktop_endpoints"]:
-            self.w.st["desktop_endpoints"] = sinks.default_endpoints(self.w.dev)
+            self.w.st["desktop_endpoints"] = [sinks.new_endpoint("Openface Mixer Playback", "stereo", [sinks.default_pair(self.w.dev)])]
             p._refresh_desktop_audio_button()
         p.desktop_capture_actions[(0, False)].setChecked(True)
         self.settle()
@@ -373,7 +373,7 @@ class LegacyDesktopAudioTest(WindowCase):
         from openface_mixer import sinks
         from openface_mixer.settings_panel import DesktopEndpointEditor, DesktopEndpointsDialog
         if not self.w.st["desktop_endpoints"]:
-            self.w.st["desktop_endpoints"] = sinks.default_endpoints(self.w.dev)
+            self.w.st["desktop_endpoints"] = [sinks.new_endpoint("Openface Mixer Playback", "stereo", [sinks.default_pair(self.w.dev)])]
         base = self.w.st["desktop_endpoints"][0]
         editor = DesktopEndpointEditor(self.w.dev, [base], base)
         editor.name.setText("Studio A")

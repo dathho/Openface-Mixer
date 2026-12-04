@@ -288,11 +288,7 @@ class StateTest(unittest.TestCase):
     def test_a_missing_or_damaged_list_falls_back(self):
         dev = DEVICES["digiface"]
         self.assertEqual(config.load_state(dev)[0]["sinks"], sinks.default_list(dev))
-        endpoints = config.load_state(dev)[0]["desktop_endpoints"]
-        self.assertEqual(sinks.active_playback_pairs(endpoints), sinks.playback_pairs(dev)[:1])
-        self.assertEqual(endpoints[0]["layout"], "stereo")
-        mono, _stereo = sinks.capture_choices(dev)
-        self.assertEqual(endpoints[0]["inputs"], [{"ch": mono[0][0], "stereo": False}])
+        self.assertEqual(config.load_state(dev)[0]["desktop_endpoints"], [])
         self.assertEqual(self.load_with(...), sinks.default_list(dev))
         self.assertEqual(self.load_with("sink"), sinks.default_list(dev))
         self.assertEqual(self.load_with([sink(2), "x", {"kind": 1}]), [sink(2)])
@@ -317,9 +313,10 @@ class StateTest(unittest.TestCase):
     def test_selected_capture_ports_are_persisted_and_written(self):
         dev = DEVICES["ufxfw"]
         st, _ = config.load_state(dev)
+        st["desktop_endpoints"] = [sinks.new_endpoint("Test", "stereo", [sinks.default_pair(dev)])]
+        st["desktop_endpoints"][0]["inputs"] = []
         ports = [{"ch": 2, "stereo": True}, {"ch": 0, "stereo": False}]
-        st["desktop_endpoints"][0].pop("inputs")
-        st["desktop_capture"] = ports
+        st["desktop_endpoints"][0]["inputs"] = ports
         st["desktop_capture_levels"] = {
             "0": -6.0, "5": None, "01": -3.0, "999": 0.0, "2": float("nan")
         }

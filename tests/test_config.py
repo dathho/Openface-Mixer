@@ -159,6 +159,16 @@ class StateFileTest(unittest.TestCase):
         self.assertEqual(list(self.dir.iterdir()), [])
         self.usable(st)
 
+    def test_initial_desktop_device_only_on_a_very_fresh_install(self):
+        st, _ = config.load_state(DEVICES["raydat"])
+        self.assertEqual([e["id"] for e in st["desktop_endpoints"]], ["default"])
+        config.save_state(st, DEVICES["raydat"])
+        st["desktop_endpoints"] = []
+        config.save_state(st, DEVICES["raydat"])
+        for key in ("raydat", "ufx3"):
+            st, _ = config.load_state(DEVICES[key])
+            self.assertEqual(st["desktop_endpoints"], [], key)
+
     def test_existing_state_without_desktop_audio_stays_off(self):
         self.path.write_text(saved(good_state()))
         st, problem = config.load_state()

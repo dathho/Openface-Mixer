@@ -101,7 +101,8 @@ def load_state(dev=DEFAULT):
     phones = dev.phones_pair(1)
     path = state_file(dev)
     bak = backup_file(path)
-    first_install = not path.exists() and not bak.exists()
+    first_install = not any(CONFIG_DIR.glob("state.json*")) and not any(
+        CONFIG_DIR.glob("*/state.json*"))   # no interface has ever been configured
     problem = None
     st = _read_state(path, phones, True)
     if st is None:

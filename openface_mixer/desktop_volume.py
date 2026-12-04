@@ -24,6 +24,17 @@ class DesktopVolume(QObject):
         self.timeout = QTimer(self, singleShot=True, interval=5000, timeout=self._timed_out)
         self.timer = QTimer(self, interval=2000, timeout=self.poll)
 
+    def stop(self):
+        """Stop polling and end a running pactl, so the process is not destroyed while running."""
+        self.names = set()
+        self.pending.clear()
+        self.timer.stop()
+        self.timeout.stop()
+        self.current = None
+        if self.process.state() != QProcess.NotRunning:
+            self.process.kill()
+            self.process.waitForFinished(1000)
+
     def watch(self, names):
         names = set(names)
         if names == self.names:

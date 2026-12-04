@@ -557,71 +557,6 @@ static struct obj *device_port(struct data *d, struct obj *dev, bool source, int
 	return port_find(d, dev->id, name, source);
 }
 
-/* The ports a sink or source is linked through, per channel: from[i] (an output port) to
- * to[i]. Returns its channel count at the current speed, or 0 while a node or port is missing. */
-static int node_ports(struct data *d, const struct pw_node *n, struct obj *from[2],
-		      struct obj *to[2])
-{
-	static const char *const pos[2][2] = { { "MONO", NULL }, { "FL", "FR" } };
-	const struct pw_node_cfg *c = &n->cfg;
-	if (c->aggregate)
-		return 0;
-	const int8_t *chan = c->chan[d->speed];
-	int chans = chan[1] < 0 ? 1 : 2;
-	struct obj *dp[2];
-	char name[80];
-
-	snprintf(name, sizeof(name), "%s.%s", c->name, c->source ? "in" : "out");
-	struct obj *loop = node_by_prefix(d, name, 1);
-	struct obj *dev = c->source ? NULL : device_node(d, false);
-	if (loop == NULL || chan[0] < 0 || (!c->source && dev == NULL))
-		return 0;
-	if (c->source) {
-		if (!d->routing)
-			return 0;
-		dev = device_node(d, true);
-		if (!dev)
-			return 0;
-		snprintf(name, sizeof(name), "ofm-mixer-%s", d->be->key);
-		struct obj *routing_node = node_by_prefix(d, name, 1);
-		if (!routing_node)
-			return 0;
-		int found = 0;
-		for (unsigned int i = 0; i < d->routing->plan.count && found < chans; i++) {
-			struct routing_channel *r = &d->routing->plan.channels[i];
-			if (r->capture && strcmp(r->source_name, c->name) == 0) {
-				struct obj *hardware = device_port(d, dev, true, chan[found], false);
-				if (!hardware && chan[found] < 2)
-					hardware = device_port(d, dev, true, chan[found], true);
-				struct obj *input = port_find(d, routing_node->id, r->input, false);
-				if (!hardware || !input || !link_exists(d, hardware->id, input->id))
-					return 0;
-				dp[found++] = port_find(d, routing_node->id, r->output, true);
-			}
-		}
-		if (found != chans)
-			return 0;
-	} else {
-		for (int i = 0; i < chans; i++)
-			dp[i] = device_port(d, dev, false, chan[i], false);
-		if (chan[0] < 2 && chan[chans - 1] < 2 &&
-		    (dp[0] == NULL || dp[chans - 1] == NULL))
-			for (int i = 0; i < chans; i++)
-				dp[i] = device_port(d, dev, false, chan[i], true);
-	}
-	for (int i = 0; i < chans; i++) {
-		char lp_name[16];
-		snprintf(lp_name, sizeof(lp_name), "%s_%s", c->source ? "input" : "output",
-			 pos[chans - 1][i]);
-		struct obj *lp = port_find(d, loop->id, lp_name, !c->source);
-		if (lp == NULL || dp[i] == NULL)
-			return 0;
-		from[i] = c->source ? dp[i] : lp;
-		to[i] = c->source ? lp : dp[i];
-	}
-	return chans;
-}
-
 static int playback_port_name(const struct data *d, const struct pw_node_cfg *cfg,
 			      unsigned int channel, const char *kind, char *name, size_t size);
 static const char *capture_position(unsigned int index, unsigned int count, char *aux, size_t size);
@@ -632,33 +567,6 @@ static struct routing *routing_for_device(const struct data *d, const char *name
 		if (strcmp(d->routings[i]->device_name, name) == 0)
 			return d->routings[i];
 	return NULL;
-}
-
-static bool desktop_link(struct data *d, const struct pw_node *n)
-{
-	const struct pw_node_cfg *c = &n->cfg;
-	struct obj *sink = node_by_prefix(d, c->name, 1);
-	struct obj *dev = device_node(d, false);
-	bool complete = sink && dev;
-	if (!complete)
-		return false;
-	for (unsigned int i = 0; i < c->n_channels; i++) {
-		int ch = c->desktop_chan[d->speed][i];
-		char name[MAX_CHANNEL_NAME + sizeof("monitor_")];
-		if (ch < 0) {
-			complete = false;
-			continue;
-		}
-		snprintf(name, sizeof(name), "monitor_%s", c->channel_names[i]);
-		struct obj *from = port_find(d, sink->id, name, true);
-		struct obj *to = device_port(d, dev, false, ch, false);
-		if (!to && ch < 2)
-			to = device_port(d, dev, false, ch, true);
-		make_link(d, from, to);
-		if (!from || !to || !link_confirmed(d, from->id, to->id))
-			complete = false;
-	}
-	return complete;
 }
 
 static bool routing_desktop_link(struct data *d, struct routing *r, unsigned int index, bool create)

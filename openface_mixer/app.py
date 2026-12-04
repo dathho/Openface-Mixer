@@ -2895,6 +2895,7 @@ class MainWindow(QMainWindow):
             return
         if self.cue is not None:        # the interface keeps mixing: Main Out's own mix again
             self.set_cue(self.cue, False)
+        self.desktop_volume.stop()
         if self._scale_reopen:
             self._scale_prepared = True
             for timer in (self._save_timer, self._start_timer, self._meter_timer,

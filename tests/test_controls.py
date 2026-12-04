@@ -43,6 +43,9 @@ if QApplication:
         def watch(self, names):
             pass
 
+        def stop(self):
+            pass
+
         def set_volume(self, name, db):
             self.values[name] = (db, self.values[name][1])
 

@@ -42,36 +42,33 @@ of the engine is the same for all of them.
   the last read it drops to `meter_idle_us`, once a second, only so that `hw_levels` stays
   true (the USB Firefaces ten times a second: their meter request also keeps the device's
   MIDI port awake). The first read of a GUI that comes back wakes the thread at the next tick.
-- The engine creates one virtual PipeWire playback sink with ports for all selected hardware
-  output pairs. PipeWire port paths are `ofm:<name>/audio_in 1` and `audio_in 2`; the sink is
-  with their `ofm:monitor_…` output ports linked to the selected RME playback channels; the
-  sink does not claim default-output priority.
-  Its standard channel positions support GNOME's speaker test; monitor ports supply peak
-  detection. Selecting **None** removes the device. The app writes `sinks.conf` and tells the
-  engine to reload it when the selection changes.
-  Selected mono input channels and stereo input pairs become separate `Audio/Source` devices,
-  fed through the application-routing filter from the interface's PCM capture ports. They carry
-  hardware capture, not DSP submixes, and are removed and restored as channel availability
-  changes with sample rate.
-- The same selections create a separate per-interface `Audio/Duplex` filter, with paired
-  `ofm:` input/output ports for each selected capture and playback channel. The filter copies
-  playback and applies each selected capture device's independent recording gain in PipeWire's
-  real-time process callback, feeding both the desktop source and its application-facing ports.
-  Gain updates use shared memory without rebuilding nodes or dropping links; `capture-levels.conf`
-  saves them for an engine started without the GUI. The engine links the
-  hardware-facing ports to the appropriate PCM ports, remapping them at each sample rate and
-  reconnecting after PipeWire or the interface returns. Ports remain visible but unlinked when
-  their selected channels are unavailable. Applications connect manually to the other ports.
-  A changed selection rebuilds the filter and drops those application links; PipeWire restarts
-  also remove them. The filter does not replace the desktop devices.
+- Each named Desktop Audio device configures its playback layout, output pairs and capture
+  inputs in one editor, and the settings list shows its input/output assignments. Each device
+  exposes matching `Audio/Sink` and `Audio/Source` nodes when their respective directions are
+  selected. A separate internal filter connects both to the interface. The engine
+  writes `sink-device` and `source-device` records tied to each enabled endpoint in `sinks.conf`.
+  Disabled devices retain their assignments but create no input or output ports.
+  Desktop Audio descriptions and ports are prefixed with the engine's device key (for example,
+  `ufx3:`); only one physical unit per key is supported, so same-model instance suffixes are not
+  used.
+- Each sink's monitor ports route through the internal filter to the assigned RME PCM playback
+  channels, and each source receives hardware capture (not DSP submixes) through that filter.
+  A source supports at most 32 input channels. The PipeWire
+  process callback applies independent recording gain to each selected capture source. Gain
+  updates use shared memory without rebuilding nodes; `capture-levels.conf` saves them for an
+  engine started without the GUI. The engine remaps hardware links at each sample rate and
+  reconnects after PipeWire or the interface returns. Ports remain visible but unlinked when
+  their selected channels are unavailable. Applications connect manually to the device ports.
+  A changed selection rebuilds the routing filter and drops its application links; PipeWire
+  restarts also remove them.
 - It runs as a systemd **user service**: `openface-mixer-engine` for the Digiface,
   `openface-mixer-engine@KEY` (`@ff802`, `@raydat` and so on) for the others. The GUI starts the
-  engine for the selected device when the app opens. After exit, assigned Desktop Audio ports
-  or selected capture sources keep the engine and virtual devices available even without streams
+  engine for the selected device when the app opens. After exit, enabled Desktop Audio devices
+  keep the engine and virtual devices available even without streams
   or PipeWire; without
   assigned ports it waits for external playback links to disappear before stopping. The GUI
-  enables the device's user service at login while Desktop Audio ports are selected and disables
-  it when both selections are empty; installation restores services for saved selections.
+  enables the device's user service at login while Desktop Audio devices are enabled and disables
+  it when none are enabled; installation restores services for saved selections.
   The units are ordered after PipeWire (`After=`)
   but neither require nor start it. At startup the engine loads the
   device's `matrix.bin` (gain matrix, output gains and device settings), which the GUI keeps up
@@ -130,7 +127,7 @@ app.MainWindow
  ├─ fx.py / fx_panels.py  TotalMix FX effects (802, UFX, UCX II): model and commands / EQ, D, FX panels
  ├─ settings_panel  hardware.Hardware (amixer)  /  hardware.pw_digiface_card (pactl)
  │                  hardware.pw_clock, set_pw_clock (pw-metadata: PipeWire's rate and buffer)
- ├─ sinks.py        selected virtual playback sink configuration (no Qt)
+ ├─ sinks.py        named duplex Desktop Audio device configuration (no Qt)
  ├─ remote_link.py  RemoteLink (UDP socket) ⇄ osc_remote.py (TotalMix Global OSC, no Qt)
  ├─ mackie_link.py  optional ALSA MIDI bridge ⇄ mackie.py (surface focus and fader pickup)
  ├─ commands.py     lines a second start sends on the window's local socket (app.serve)
@@ -216,7 +213,7 @@ app.MainWindow
   it can; the window says once which of the two happened. Everything outside the mix (names,
   control room, remote, device and effect settings) is put back to its default where its type
   or range is wrong, so no file can stop the window from opening. `state["sinks"]` holds
-  desktop port names, `state["desktop_playback"]` holds selected output pairs, and
+  desktop port names, `state["desktop_endpoints"]` holds named playback endpoints, and
   `state["desktop_capture"]` holds selected mono inputs and stereo pairs. A preset slot that is
   damaged shows as empty; the next save keeps that `presets.json` as `presets.json.bak`.
 - **Replacing the mix** (recall, import, reset, restore) goes through `MainWindow.replace_mix`,

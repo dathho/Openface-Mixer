@@ -159,12 +159,17 @@ class StateFileTest(unittest.TestCase):
         self.assertEqual(list(self.dir.iterdir()), [])
         self.usable(st)
 
+    def test_no_desktop_device_is_created_for_any_interface(self):
+        for key in ("digiface", "raydat"):
+            st, _ = config.load_state(DEVICES[key])
+            self.assertEqual(st["desktop_endpoints"], [], key)
+
     def test_existing_state_without_desktop_audio_stays_off(self):
         self.path.write_text(saved(good_state()))
         st, problem = config.load_state()
         self.assertIsNone(problem)
-        self.assertEqual(st["desktop_playback"], [])
-        self.assertEqual(st["desktop_capture"], [])
+        self.assertEqual(st["desktop_endpoints"], [])
+        self.assertEqual(sinks.active_capture_ports(st["desktop_endpoints"]), [])
 
     def test_round_trip(self):
         st = good_state()
@@ -266,10 +271,7 @@ class DeviceStateTest(unittest.TestCase):
                 self.assertIsNone(problem)
                 both = dev.all_channels("play") & dev.all_channels("out")
                 self.assertEqual(self.routes(st), {("play", c, c) for c in both})
-                mono, _stereo = sinks.capture_choices(dev)
-                self.assertEqual(st["desktop_capture"],
-                                 [{"ch": mono[0][0], "stereo": False}] if mono else [])
-                self.assertEqual(st["desktop_playback"], sinks.playback_pairs(dev)[:1])
+                self.assertEqual(st["desktop_endpoints"], [])
                 config.matrix_file_bytes(st, dev)
 
     def test_sends_on_channels_the_interface_lacks_are_cleared(self):

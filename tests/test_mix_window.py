@@ -193,6 +193,21 @@ class MixWindowTest(unittest.TestCase):
         self.assertFalse(w.toast.isVisible())
 
     # ---------------------------------------------------------------- import and export
+    def test_mix_file_dialogs_default_to_usermx(self):
+        w = self.window()
+        folder = self.dir / "config" / "usermx"
+        self.assertFalse(folder.exists())
+        self.save_name.return_value = ("", "")
+        self.open_name.return_value = ("", "")
+
+        w.export_mix()
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(Path(self.save_name.call_args.args[2]),
+                         folder / "mix.ofmix.json")
+
+        w.import_mix()
+        self.assertEqual(self.open_name.call_args.args[2], str(folder))
+
     def test_damaged_import_shows_the_dialog_and_changes_nothing(self):
         w = self.window()
         w.st["sends"]["in"][0][0] = [-6.0, 0.0]

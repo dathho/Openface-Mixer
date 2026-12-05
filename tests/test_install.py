@@ -220,14 +220,16 @@ class InstallTest(unittest.TestCase):
                           or "reenable" in c])
 
     def test_update_restores_services_for_saved_desktop_selections(self):
-        from openface_mixer import config
+        from openface_mixer import config, sinks
         from openface_mixer.devices import DEVICES
         with mock.patch.object(config, "CONFIG_DIR", self.config / "openface-mixer"):
-            for key, selection in (("digiface", {"desktop_playback": [0]}),
-                                   ("ff802", {"desktop_capture": [{"ch": 0, "stereo": False}]})):
+            for key in ("digiface", "ff802"):
                 dev = DEVICES[key]
                 state, _ = config.load_state(dev)
-                state.update(selection)
+                state["desktop_endpoints"] = [sinks.new_endpoint("Test", "stereo", [sinks.default_pair(dev)])]
+                if key != "digiface":
+                    state["desktop_endpoints"][0]["inputs"] = [
+                        {"ch": 0, "stereo": False}]
                 config.save_state(state, dev)
                 config.save_sinks(state, dev)
         _, calls = self.run_script("install.sh")

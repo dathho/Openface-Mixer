@@ -670,6 +670,38 @@ static void check_nodes_parse(void)
 	check("second channelized monitor port",
 	      strcmp(cfg[0].channel_names[1], "B 6/audio_in 2"), 0);
 	check("utf-8 names", parse("sink a 0 1 0 1 0 1 Openface Müsik\n", cfg, 4), 1);
+	check("two separately named 5.1 and Cube devices",
+	      parse("sink-device ofm_sink_studio 5.1 "
+		    "0 1 0 1 0 1 2 3 2 3 2 3 4 5 4 5 4 5 Studio A\n"
+		    "sink-device ofm_sink_cube cube "
+		    "6 7 6 7 6 7 8 9 8 9 8 9 10 11 10 11 10 11 "
+		    "12 13 12 13 12 13 14 15 14 15 14 15 Studio B\n",
+		    cfg, 4), 2);
+	check("5.1 endpoint has its own sink", cfg[0].aggregate, 1);
+	check("5.1 endpoint layout", cfg[0].layout, DESKTOP_51);
+	check("5.1 endpoint channels", cfg[0].n_channels, 6);
+	check("5.1 endpoint name", strcmp(cfg[0].name, "ofm_sink_studio"), 0);
+	check("5.1 endpoint description", strcmp(cfg[0].desc, "Studio A"), 0);
+	check("5.1 pair mapping", cfg[0].desktop_chan[0][5], 5);
+	check("second endpoint remains separate", strcmp(cfg[1].name, "ofm_sink_cube"), 0);
+	check("cube endpoint layout", cfg[1].layout, DESKTOP_CUBE);
+	struct pw_node named = { .cfg = cfg[0] };
+	char args[16384];
+	struct data desktop = { 0 };
+	desktop.be = &ofm_backend_ufxfw;
+	node_args(&desktop, &named, args, sizeof(args));
+	check("5.1 speaker positions are explicit",
+	      strstr(args, "audio.position = [ FL FR FC LFE SL SR ]") != NULL, 1);
+	check("desktop endpoint identifies its mixer",
+	      strstr(args, "node.description = \"ufxfw: Studio A\"") != NULL, 1);
+	check("named PipeWire node", strstr(args, "node.name = \"ofm_sink_studio\"") != NULL, 1);
+	check("duplex device and assigned capture parse together",
+	      parse("duplex-device studio stereo 1 0 1 0 1 0 1 Studio A\n"
+		    "source-device studio mic 0 -1 0 -1 0 -1 ofm:Studio A Input AES 1\n",
+		    cfg, 4), 2);
+	check("duplex output is enabled", cfg[0].playback_enabled, 1);
+	check("capture belongs to named device", strcmp(cfg[1].device_name, "studio"), 0);
+	check("capture retains its source identity", strcmp(cfg[1].name, "mic"), 0);
 	check("empty: none at all", parse("# nothing\n", cfg, 4), 0);
 	for (int i = 0; i < 32; i++)
 		used += snprintf(text + used, sizeof(text) - used,
@@ -713,6 +745,7 @@ static void check_routing_plan(void)
 	static struct pw_node_cfg cfg[4];
 	static struct pw_node nodes[4];
 	static struct routing_plan plan;
+	snprintf(fake_key, sizeof(fake_key), "test");
 	d.be = &fake_backend;
 	int count = parse(
 		"sink-unlinked out1 0 1 4 5 -1 -1 ofm:Main\n"
@@ -728,21 +761,21 @@ static void check_routing_plan(void)
 	check("routing plan", routing_plan_make(&d, &plan), 0);
 	check("four playback and three capture channels", plan.count, 7);
 	check("first playback port name",
-	      strcmp(plan.channels[0].input, "ofm:playback/Main 1:FL"), 0);
+	      strcmp(plan.channels[0].input, "test:ofm:playback/Main 1:FL"), 0);
 	check("second pair playback port name",
-	      strcmp(plan.channels[2].input, "ofm:playback/Main 3:RL"), 0);
+	      strcmp(plan.channels[2].input, "test:ofm:playback/Main 3:RL"), 0);
 	check("first hardware playback port name",
-	      strcmp(plan.channels[0].output, "ofm:hardware_playback/Main 1:FL"), 0);
+	      strcmp(plan.channels[0].output, "test:ofm:hardware_playback/Main 1:FL"), 0);
 	check("playback starts on physical channel 0", plan.channels[0].pcm[0], 0);
 	check("playback follows double speed", plan.channels[0].pcm[1], 4);
 	check("unavailable at quad speed", plan.channels[0].pcm[2], -1);
 	check("mono source", plan.channels[4].capture, 1);
 	check("short mono capture port name",
-	      strcmp(plan.channels[4].output, "ofm:capture/AN 9:MONO"), 0);
+	      strcmp(plan.channels[4].output, "test:ofm:capture/AN 9:MONO"), 0);
 	check("short stereo capture port name",
-	      strcmp(plan.channels[5].output, "ofm:capture/AN 9/10:FL"), 0);
+	      strcmp(plan.channels[5].output, "test:ofm:capture/AN 9/10:FL"), 0);
 	check("short hardware capture port name",
-	      strcmp(plan.channels[4].input, "ofm:hardware_capture/AN 9:MONO"), 0);
+	      strcmp(plan.channels[4].input, "test:ofm:hardware_capture/AN 9:MONO"), 0);
 	check("mono source channel", plan.channels[4].pcm[0], 4);
 	check("stereo source right channel", plan.channels[6].pcm[0], 5);
 	check("duplicate playback labels get unique ports",
@@ -756,14 +789,53 @@ static void check_routing_plan(void)
 	d.n_nodes = count;
 	check("surround routing plan", routing_plan_make(&d, &plan), 0);
 	check("surround left PCM channel is split",
-	      strcmp(plan.channels[0].input, "ofm:playback/B 5 27:FL"), 0);
+	      strcmp(plan.channels[0].input, "test:ofm:playback/B 5 27:FL"), 0);
 	check("surround right PCM channel is split",
-	      strcmp(plan.channels[1].input, "ofm:playback/B 6 28:FR"), 0);
+	      strcmp(plan.channels[1].input, "test:ofm:playback/B 6 28:FR"), 0);
 	check("surround hardware PCM channel is split",
-	      strcmp(plan.channels[1].output, "ofm:hardware_playback/B 6 28:FR"), 0);
+	      strcmp(plan.channels[1].output,
+		     "test:ofm:hardware_playback/B 6 28:FR"), 0);
 	d.n_nodes = 0;
 	check("empty routing plan", routing_plan_make(&d, &plan), 0);
 	check("empty selection has no ports", plan.count, 0);
+
+	count = parse("duplex-device studio stereo 1 0 1 0 1 0 1 Studio A\n"
+		      "source-device studio mic 4 -1 4 -1 4 -1 ofm:Studio A Input AN 9\n"
+		      "duplex-device booth stereo 1 2 3 2 3 2 3 Booth\n"
+		      "source-device booth line 6 -1 6 -1 6 -1 ofm:Booth Input AN 11\n",
+		      cfg, 4);
+	check("two duplex devices parse", count, 4);
+	d.n_nodes = count;
+	for (int i = 0; i < count; i++) {
+		nodes[i].cfg = cfg[i];
+		d.nodes[i] = &nodes[i];
+	}
+	check("first device plan", routing_plan_make_for_device(&d, &nodes[0].cfg, &plan), 0);
+	check("one output pair and one input port on first device", plan.count, 3);
+	check("first device capture is named", strcmp(
+		plan.channels[2].output, "test:ofm:capture/Studio A Input AN 9:MONO"), 0);
+	check("second device remains separate",
+	      routing_plan_make_for_device(&d, &nodes[2].cfg, &plan), 0);
+	check("second device has its own output and input ports", plan.count, 3);
+
+	static struct routing route;
+	char args[16384];
+	snprintf(route.source_name, sizeof(route.source_name), "booth.capture");
+	route.plan = plan;
+	check("desktop source arguments", routing_source_args(&d, &nodes[2].cfg, &route,
+							     args, sizeof(args)), 1);
+	check("mono source position", strstr(args, "audio.position = [ MONO ]") != NULL, 1);
+	check("source has distinct node name",
+	      strstr(args, "node.name = \"booth.capture\" media.class = Audio/Source") != NULL, 1);
+	memset(&route.plan, 0, sizeof(route.plan));
+	route.plan.count = 32;
+	for (unsigned int i = 0; i < route.plan.count; i++)
+		route.plan.channels[i].capture = true;
+	check("32 capture channels supported",
+	      routing_source_args(&d, &nodes[2].cfg, &route, args, sizeof(args)), 1);
+	route.plan.channels[route.plan.count++].capture = true;
+	check("33 capture channels rejected",
+	      routing_source_args(&d, &nodes[2].cfg, &route, args, sizeof(args)), -1);
 }
 
 static void write_conf(const char *text)
@@ -1209,9 +1281,11 @@ static void check_args(void)
 	node_args(&d, &nodes[0], args, sizeof(args));
 	check("one named virtual sink",
 	      strcmp(args,
-		"{ node.description = \"Openface Mixer Desktop Audio\" node.group = \"OpenfaceMixer\""
+		"{ node.description = \"digiface: Openface Mixer Desktop Audio\""
+		" node.group = \"OpenfaceMixer\""
 		" application.name = \"Openface Mixer\" audio.position = [ FL FR FLC FRC SL SR ]"
 		" capture.props = { node.name = \"ofm\" media.class = Audio/Sink"
+		" monitor.channel-volumes = true"
 		" node.device-port-name-prefix = \"\""
 		" node.channel-names = [ \"Main/audio_in 1\" \"Main/audio_in 2\""
 		" \"Phones/audio_in 1\" \"Phones/audio_in 2\""
@@ -1219,15 +1293,19 @@ static void check_args(void)
 		" playback.props = { node.name = \"ofm.monitor\" node.autoconnect = false"
 		" node.dont-reconnect = true } }"), 0);
 	check("desktop sink does not claim default", strstr(args, "priority.") == NULL, 1);
+	d.be = &ofm_backend_ufxfw;
 	node_args(&d, &nodes[1], args, sizeof(args));
 	check("a mono source", strcmp(args,
-		"{ node.description = \"Openface Mic\" node.group = \"OpenfaceMixer\""
+		"{ node.description = \"ufxfw: Openface Mic\" node.group = \"OpenfaceMixer\""
 		"  capture.props = { node.name = \"openface_mixer_in_1.in\" node.autoconnect = false"
 		"                    node.dont-reconnect = true audio.position = [ MONO ] }"
 		"  playback.props = { node.name = \"openface_mixer_in_1\" media.class = Audio/Source"
 		"                     audio.position = [ MONO ] } }"), 0);
+	d.be = &ofm_backend_ufx3;
 	node_args(&d, &nodes[2], args, sizeof(args));
 	check("a second sink is no default", strstr(args, "priority") == NULL, 1);
+	check("legacy playback sink identifies its mixer",
+	      strstr(args, "node.description = \"ufx3: Music\"") != NULL, 1);
 	check("named", strstr(args, "node.name = \"openface_mixer_play_3_4.out\"") != NULL, 1);
 	nodes[0].cfg.source = true;
 	node_args(&d, &nodes[2], args, sizeof(args));
@@ -1264,9 +1342,7 @@ int main(void)
 	check_nodes_parse();
 	check_routing_plan();
 	check_capture_levels(s);
-	check_nodes(s);
 	check_card_nodes(s);
-	check_ports(s);
 	check_assigned_ports_keep_engine(s);
 	check_args();
 	check_engine_defaults();

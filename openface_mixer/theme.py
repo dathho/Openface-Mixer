@@ -266,13 +266,14 @@ def compact_boxes(panel):
         lay = box.layout()
         if lay is None:
             continue
-        lay.setContentsMargins(px(14), px(2), px(14), px(14))
+        lay.setContentsMargins(px(14), px(2), px(14),
+                               px(8) if box.objectName() == "desktopAudio" else px(14))
         if isinstance(lay, QGridLayout):
             lay.setHorizontalSpacing(px(6))
             if box.objectName() == "ports":
                 lay.setVerticalSpacing(px(2))
             else:
-                lay.setVerticalSpacing(px(4))
+                lay.setVerticalSpacing(px(2) if box.objectName() == "desktopAudio" else px(4))
                 lay.setColumnMinimumWidth(0, px(96))   # values line up across the sections
         else:
             lay.setSpacing(px(4))

@@ -5,10 +5,16 @@
 
 static struct data test_data;
 static struct ofm_shm test_shm;
+static bool test_is_open(void *h)
+{
+	return true;
+}
+
 static struct ofm_backend test_backend = {
 	.key = "selftest",
 	.name = "Test Device",
 	.out_node_prefix = "alsa_output.ofmtest",
+	.is_open = test_is_open,
 };
 
 static void change_speed(void *userdata, int signal_number)

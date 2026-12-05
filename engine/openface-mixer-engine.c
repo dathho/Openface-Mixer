@@ -181,6 +181,7 @@ struct data {
 	struct spa_hook core_listener;
 	bool pw_lost;         /* the connection to PipeWire is gone: dropped at the next tick */
 	bool pw_said;         /* that PipeWire is not there was logged */
+	bool pw_hw_open;       /* hardware availability last applied to PipeWire */
 	unsigned int pw_tried;  /* hw_ticks at the last try to connect */
 	struct pw_registry *registry;
 	struct spa_hook registry_listener;
@@ -1212,7 +1213,7 @@ static void nodes_apply(struct data *d)
 	for (int i = 0; i < d->n_nodes; i++) {
 		struct pw_node *n = d->nodes[i];
 		bool wanted = d->core && !d->pw_lost && !d->no_sink &&
-			n->cfg.aggregate && n->cfg.playback_enabled;
+			d->be->is_open(d->hw) && n->cfg.aggregate && n->cfg.playback_enabled;
 		if (wanted && !n->module)
 			d->pw->load(d, n);
 		else if (!wanted && n->module)
@@ -1707,7 +1708,7 @@ static bool routing_update_mappings(struct data *d)
 
 static void routing_sync(struct data *d)
 {
-	if (!d->core || d->pw_lost || d->no_sink) {
+	if (!d->core || d->pw_lost || d->no_sink || !d->be->is_open(d->hw)) {
 		routing_drop(d);
 		return;
 	}
@@ -2055,6 +2056,13 @@ static void pw_tick(struct data *d)
 		d->pw_tried = d->hw_ticks;   /* the next try in a second: PipeWire takes a moment */
 	} else if (d->core == NULL && d->hw_ticks - d->pw_tried >= HW_RETRY_TICKS)
 		pw_connect(d);
+	bool hw_open = d->be->is_open(d->hw);
+	if (hw_open != d->pw_hw_open) {
+		d->pw_hw_open = hw_open;
+		nodes_apply(d);
+		d->pw->routing_sync(d);
+		relink(d);
+	}
 	if (d->graph_dirty && (++d->graph_quiet_ticks >= PW_SETTLE_TICKS ||
 				++d->graph_pending_ticks >= PW_SETTLE_LIMIT)) {
 		d->graph_dirty = false;

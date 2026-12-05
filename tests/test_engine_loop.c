@@ -1321,6 +1321,34 @@ static void check_engine_defaults(void)
 	check("automatic hardware links enabled by default", d.no_autolink, 0);
 }
 
+static void check_desktop_hardware_gate(struct ofm_shm *s)
+{
+	static struct data d;
+	static struct pw_node node;
+
+	engine_init(&d, s);
+	d.core = (struct pw_core *)&fake_pw;
+	d.hw_ticks = 1;
+	d.n_nodes = 1;
+	node.cfg.aggregate = true;
+	node.cfg.playback_enabled = true;
+	d.nodes[0] = &node;
+	nodes_apply(&d);
+	check("no desktop sink without connected hardware", fake_pw.loads, 0);
+
+	fake.open = true;
+	pw_tick(&d);
+	check("desktop sink created when hardware connects", fake_pw.loads, 1);
+	check("hardware availability recorded", d.pw_hw_open, 1);
+
+	fake.open = false;
+	pw_tick(&d);
+	check("desktop sink removed when hardware disconnects", fake_pw.unloads, 1);
+	check("hardware disconnection recorded", d.pw_hw_open, 0);
+	node.module = NULL;
+	d.n_nodes = 0;
+}
+
 int main(void)
 {
 	char config[] = "/tmp/ofm-test-XXXXXX";
@@ -1346,6 +1374,7 @@ int main(void)
 	check_assigned_ports_keep_engine(s);
 	check_args();
 	check_engine_defaults();
+	check_desktop_hardware_gate(s);
 	rmdir(config);
 	if (!failed)
 		printf("test_engine_loop: ok\n");

@@ -129,6 +129,7 @@ app.MainWindow
  │                  hardware.pw_clock, set_pw_clock (pw-metadata: PipeWire's rate and buffer)
  ├─ sinks.py        named duplex Desktop Audio device configuration (no Qt)
  ├─ remote_link.py  RemoteLink (UDP socket) ⇄ osc_remote.py (TotalMix Global OSC, no Qt)
+ ├─ mackie_link.py  optional ALSA MIDI bridge ⇄ mackie.py (surface focus and fader pickup)
  ├─ commands.py     lines a second start sends on the window's local socket (app.serve)
  ├─ tray_icon.py    Tray (QSystemTrayIcon) ⇄ tray.py (when it shows, menu, state; no Qt)
  └─ config.py       state.json / matrix.bin / presets.json / channel-fx-presets.json
@@ -239,3 +240,10 @@ app.MainWindow
    has just come up, and the name of the Send to host is looked up on a thread
    (`RemoteLink.set_target`).
 6. Selecting another output pair re-pushes the matrix while anything is soloed.
+
+The experimental Mackie bridge runs in the window, not the C engine, and is off on launch.
+It exposes separate surface-facing and DAW-facing virtual MIDI ports. Hardware focus edits
+playback sends in the selected submix; DAW focus forwards surface MIDI and live DAW feedback.
+Fader pickup and touch handling keep focus and mapping changes from silently moving a different
+control. It does not change the hardware routing when focus changes, and port availability is
+not proof that either endpoint is connected.

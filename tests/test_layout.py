@@ -37,7 +37,8 @@ class SettingsWindowTest(WindowCase):
         from openface_mixer.settings_panel import Sidebar
         from openface_mixer.theme import Section
         panel = QWidget()
-        panel.keys_box = Section("KEYBOARD SHORTCUTS", panel)
+        panel.keys_box = Section("KEYBOARD SHORTCUTS", folded=True)
+        panel.keys_box.setParent(panel)
         panel.keys_list = QWidget(panel)
         sidebar = Sidebar(panel, self.w)
         sidebar._slide.setDuration(160)

@@ -98,8 +98,7 @@ class ArcLink(QObject):
 
 
 class Amount(QDoubleSpinBox):
-    """A level in dB. It takes a typed value when Enter is pressed, not digit by digit, and
-    the wheel only once it has been clicked: over it, the wheel scrolls the settings."""
+    """A level in dB. It takes a typed value when Enter is pressed, not digit by digit."""
 
     def __init__(self, low, high, step):
         super().__init__()
@@ -112,10 +111,7 @@ class Amount(QDoubleSpinBox):
         self.lineEdit().setTextMargins(px(5), 0, 0, 0)      # in line with the lists' text
 
     def wheelEvent(self, e):
-        if self.hasFocus():
-            super().wheelEvent(e)
-        else:
-            e.ignore()
+        e.ignore()
 
     # A comma and a point both mean the decimal mark, as in a fader's level box, whatever the
     # system's language: Qt alone reads "-7,5" as -75 in English and "2.5" as 25 in German.

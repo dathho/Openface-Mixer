@@ -31,11 +31,12 @@ from .desktop_volume import DesktopVolume
 from .engine import Engine
 from .hardware import Hardware, pw_digiface_card
 from .matrix_view import MatrixView
+from .mackie_link import MackiePanel
 from .model import (
     CONTROL_ROOM_VIEW, N_GROUPS, N_IN, N_SLOTS, N_SRC, NEG_INF,
     any_solo, apply_layout, apply_mix, clear_sends, clear_sends_outside, compute_matrix,
     compute_out_gains, copy_mix, copy_sends, default_state,
-    db2lin, display_name, extract_layout, extract_mix, get_strip_db, group_follow, group_members,
+    db2lin, display_name, extract_layout, extract_mix, fader_db, get_strip_db, group_follow, group_members,
     mute_group, parse_key, paste_mix, paste_sends, remove_mirror, set_mirror, set_mute_group,
     set_stereo, set_strip_color, set_strip_db, set_strip_hidden, set_strip_icon, speed_mode,
     strip_channels, strip_color, strip_hidden, strip_icon, strip_key, strip_submix, submix_of,
@@ -196,6 +197,8 @@ class MainWindow(QMainWindow):
         self.desktop_volume.error.connect(lambda text: self.notify(text, stay=True))
         self.remote_panel = RemotePanel(self.st, dev)
         self.settings.add_before_updates(self.remote_panel)
+        self.mackie = MackiePanel(self.mackie_values, self.mackie_move, self)
+        self.settings.add_before_updates(self.mackie)
         self.remote = RemoteLink(self.remote_snapshot, self)
         self.remote.received.connect(self.remote_message)
         self.remote.status_changed.connect(
@@ -2561,7 +2564,19 @@ class MainWindow(QMainWindow):
                 s.set_limited("Held at +6 dB: this send and the output level add up to more "
                               "than the card can do." if on else "")
 
-    # ------------------------------------------------------------------ ARC USB
+    # ------------------------------------------------------------------ control surfaces
+    def mackie_values(self):
+        pair = submix_of(self.st, self.st["selected"])
+        return [((strip.key, pair), self.st["sends"]["play"][strip.channels[0]][pair][0])
+                for strip in self.row_play.strips[:8]]
+
+    def mackie_move(self, channel, db):
+        strips = self.row_play.strips
+        if channel < len(strips):
+            db = fader_db(db)
+            self.set_send_at("play", strips[channel].channels, self.st["selected"],
+                             None if db == NEG_INF else db)
+
     def arc_key(self, key, pressed):
         """An ARC key went down or up. Keys act on press; Talkback also on release."""
         action = self.arc_keys[key]
@@ -2896,6 +2911,7 @@ class MainWindow(QMainWindow):
         if self.cue is not None:        # the interface keeps mixing: Main Out's own mix again
             self.set_cue(self.cue, False)
         self.desktop_volume.stop()
+        self.mackie.stop()
         if self._scale_reopen:
             self._scale_prepared = True
             for timer in (self._save_timer, self._start_timer, self._meter_timer,
